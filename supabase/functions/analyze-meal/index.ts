@@ -1,7 +1,7 @@
 // POST /functions/v1/analyze-meal {meal_id}
 // POST F:/meals 가 끼니(captured, engine=gemini)를 만든 뒤 호출한다(overseas_ai 동의자만).
 // service_role 전용: Authorization 에 service_role 키 또는 x-internal-secret(INTERNAL_SECRET).
-import { analyzeMeal, type AnalyzeDeps, type FoodMatch, type ProductPieces } from '../_shared/analyze.ts';
+import { analyzeMeal, draftItemRows, type AnalyzeDeps, type FoodMatch, type ProductPieces } from '../_shared/analyze.ts';
 import { selectAdapter } from '../_shared/ai/select.ts';
 import { handle, HttpError, json } from '../_shared/http.ts';
 import { selectPushSender, sendNow } from '../_shared/push.ts';
@@ -50,22 +50,13 @@ Deno.serve((req) =>
         return out;
       },
       async saveDraft(id, r) {
-        if (r.items.length) {
-          const { error } = await db.from('meal_items').insert(r.items.map((it) => ({
-            meal_id: id, name_candidates: it.name_candidates, chosen_name: it.chosen_name, food_code: it.food_code,
-            input_type: 'ai', count: it.count, portion_bucket: it.portion_bucket, portion_multiplier: it.portion_multiplier,
-            confidence: it.confidence, match_score: it.match_score, needs_check: it.needs_check, ai_kcal: it.ai_kcal,
-            has_broth: it.has_broth, serving_kcal: it.serving_kcal, candidate_kcal: it.candidate_kcal,
-            candidate_food_codes: it.candidate_food_codes, ai_single_piece: it.single_piece, ai_piece_guard: it.piece_guard,
-          })));
-          if (error) throw error;
-        }
+        // 항목·상태·재계산을 SQL 한 번에, 끼니가 아직 captured 일 때만(리뷰 M-4: AI 호출 중 사용자가 직접 확정한 끼니를 덮지 않는다)
         const engine = r.engine === 'mock' ? 'gemini' : r.engine;
-        const { error: e2 } = await db.from('meals').update({ status: r.status, ai_kcal: r.ai_kcal, engine }).eq('id', id);
-        if (e2) throw e2;
-        // 초안은 잠정 점수에 max(M, 1.3×AI)로 산입되므로 바로 재계산
-        const { error: e3 } = await db.rpc('recompute_day', { p_participant: meal.participant_id, p_date: meal.local_date });
-        if (e3) throw e3;
+        const { data, error } = await db.rpc('save_meal_draft', {
+          p_meal: id, p_status: r.status, p_engine: engine, p_ai_kcal: r.ai_kcal, p_items: draftItemRows(r.items),
+        });
+        if (error) throw error;
+        return data === true;
       },
       async notify(id, kind) {
         const slot = { breakfast: '아침', lunch: '점심', dinner: '저녁', snack: '간식' }[meal.slot as string] ?? '식사';

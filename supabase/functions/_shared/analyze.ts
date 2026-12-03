@@ -57,16 +57,29 @@ export interface AnalyzeDeps {
   mapFood(candidates: string[], packaged?: boolean): Promise<FoodMatch>;
   /** 끼니 주인이 '몇 개입'을 넣은 상품 코드 → 1개 양·kcal(D64). 없으면 1회분 그대로 */
   productPieces?(codes: string[]): Promise<Record<string, ProductPieces>>;
-  saveDraft(mealId: string, r: { status: 'draft' | 'failed'; engine: string; ai_kcal: number | null; items: DraftItem[]; reason?: string }): Promise<void>;
+  /** 저장했으면 true(또는 void). false 면 그 사이 끼니가 바뀐 것(사용자가 직접 확정·삭제) — 알림을 보내지 않는다(M-4) */
+  saveDraft(mealId: string, r: { status: 'draft' | 'failed'; engine: string; ai_kcal: number | null; items: DraftItem[]; reason?: string }): Promise<boolean | void>;
   notify(mealId: string, kind: 'done' | 'failed'): Promise<void>;
   unmatchedKcal?: number; // 미매칭 임시값(분류 중앙값 [제안]), 기본 200
   timeoutMs?: number; // 기본 8000
   attempts?: number; // 기본 2(재시도 1회)
 }
 
-export type AnalyzeOutcome =
+export type AnalyzeOutcome = (
   | { status: 'draft'; ai_kcal: number; items: DraftItem[]; attempts: number }
-  | { status: 'failed'; reason: 'not_food' | 'timeout_or_error' | 'schema'; attempts: number };
+  | { status: 'failed'; reason: 'not_food' | 'timeout_or_error' | 'schema'; attempts: number }
+) & { superseded?: true }; // 분석 중 끼니가 바뀌어 저장하지 않음
+
+/** saveDraft 의 항목 → meal_items 행(save_meal_draft 의 p_items) */
+export function draftItemRows(items: DraftItem[]): Record<string, unknown>[] {
+  return items.map((it) => ({
+    name_candidates: it.name_candidates, chosen_name: it.chosen_name, food_code: it.food_code,
+    count: it.count, portion_bucket: it.portion_bucket, portion_multiplier: it.portion_multiplier,
+    confidence: it.confidence, match_score: it.match_score, needs_check: it.needs_check, ai_kcal: it.ai_kcal,
+    has_broth: it.has_broth, serving_kcal: it.serving_kcal, candidate_kcal: it.candidate_kcal,
+    candidate_food_codes: it.candidate_food_codes, ai_single_piece: it.single_piece, ai_piece_guard: it.piece_guard,
+  }));
+}
 
 const round1 = (x: number) => Math.floor(x * 10 + 0.5) / 10;
 
@@ -229,18 +242,21 @@ export async function analyzeMeal(mealId: string, deps: AnalyzeDeps): Promise<An
   const r = await callWithRetry(deps.adapter, image, deps.timeoutMs ?? 8000, deps.attempts ?? 2);
   if ('error' in r) {
     const reason = r.schema ? 'schema' : 'timeout_or_error';
-    await deps.saveDraft(mealId, { status: 'failed', engine: deps.adapter.engine, ai_kcal: null, items: [], reason });
+    const saved = await deps.saveDraft(mealId, { status: 'failed', engine: deps.adapter.engine, ai_kcal: null, items: [], reason });
+    if (saved === false) return { status: 'failed', reason, attempts: r.attempts, superseded: true };
     await deps.notify(mealId, 'failed');
     return { status: 'failed', reason, attempts: r.attempts };
   }
   if (!r.analysis.is_food || r.analysis.items.length === 0) {
-    await deps.saveDraft(mealId, { status: 'failed', engine: deps.adapter.engine, ai_kcal: null, items: [], reason: 'not_food' });
+    const saved = await deps.saveDraft(mealId, { status: 'failed', engine: deps.adapter.engine, ai_kcal: null, items: [], reason: 'not_food' });
+    if (saved === false) return { status: 'failed', reason: 'not_food', attempts: r.attempts, superseded: true };
     await deps.notify(mealId, 'failed');
     return { status: 'failed', reason: 'not_food', attempts: r.attempts };
   }
   const items = await buildDraftItems(r.analysis, deps);
   const ai_kcal = round1(items.reduce((a, x) => a + x.ai_kcal, 0));
-  await deps.saveDraft(mealId, { status: 'draft', engine: deps.adapter.engine, ai_kcal, items });
+  const saved = await deps.saveDraft(mealId, { status: 'draft', engine: deps.adapter.engine, ai_kcal, items });
+  if (saved === false) return { status: 'draft', ai_kcal, items, attempts: r.attempts, superseded: true };
   await deps.notify(mealId, 'done');
   return { status: 'draft', ai_kcal, items, attempts: r.attempts };
 }

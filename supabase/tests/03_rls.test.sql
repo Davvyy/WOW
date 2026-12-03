@@ -181,13 +181,24 @@ begin
   perform tests.ok(jsonb_array_length(r) >= 96, 'CSV scores 행');
   perform tests.ok(not (r -> 0 ? 'operator_note') and not (r -> 0 ? 'record_mode_reason'), 'CSV 금지 열 없음');
   perform tests.ok(jsonb_array_length(export_rows(ch, 'ranking')) > 0, 'CSV ranking');
-  perform tests.throws(format('select purge_challenge_photos(%L)', ch), 'PT422', '진행 중에는 사진 파기 불가');
   perform tests.throws(format('select transition_challenge(%L, ''closing'', null, now())', ch), '42501', '전환은 래퍼로만');
   perform tests.eq(transition_challenge_rpc(ch, 'closing') ->> 'to', 'closing', '운영자 전환 래퍼');
   perform tests.ok(exists (select 1 from audit_logs where action = 'transition' and actor_id = auth.uid()), '전환 감사 로그 actor = 본인');
   perform log_operator_action(ch, 'rules_md_publish', '{"length": 10}');
 end $$;
 reset role;
+-- 사진 파기는 Archived·취소 또는 종료일+30일(오늘 KST 기준, D56) 뒤에만. 시드 종료일(11.2)은 날짜가 지나면 30일을 넘기므로
+-- 이 확인 동안만 종료일을 오늘로 둔다(그대로 두면 2026-12-03 부터 파기 대상이 되어 시험이 시계에 따라 깨진다).
+update challenges set end_date = kst_date() where invite_code = 'K7Q2MD';
+select tests.login((select operator_id from challenges where invite_code = 'K7Q2MD'));
+set local role authenticated;
+do $$
+declare ch uuid := (select id from challenges where invite_code = 'K7Q2MD');
+begin
+  perform tests.throws(format('select purge_challenge_photos(%L)', ch), 'PT422', '진행 중에는 사진 파기 불가');
+end $$;
+reset role;
+update challenges set end_date = '2026-11-02' where invite_code = 'K7Q2MD';
 select tests.login(tests.uid('지수'));
 set local role authenticated;
 do $$ declare ch uuid := (select challenge_id from participants where id = tests.pid('지수'));

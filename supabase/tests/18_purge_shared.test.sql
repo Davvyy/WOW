@@ -8,7 +8,8 @@ begin
   insert into auth.users (id) values (op2);
   insert into users (id, provider, nickname, is_operator) values (op2, 'email', '두번째운영자', true);
   insert into challenges (name, status, start_date, end_date, capacity, operator_id)
-  values ('공유 시험', 'running', '2026-10-01', '2026-10-31', 30, op2) returning id into x;
+  -- 종료일은 오늘 이후로: 종료+30일이 지나면 상태와 무관하게 파기 대상이라(D56) 고정 날짜(10.31)면 12.1 부터 시험이 깨진다
+  values ('공유 시험', 'running', '2026-10-01', greatest(date '2026-10-31', kst_date() + 1), 30, op2) returning id into x;
   insert into challenge_rules (challenge_id, locked_at) values (x, now());
   insert into participants (challenge_id, user_id, nickname, sex, birth_year, age, height_cm, weight_locked, bmr_locked, joined_at)
   select x, user_id, nickname, sex, birth_year, age, height_cm, weight_locked, bmr_locked, '2026-10-01 09:00+09' from participants where id = ji;

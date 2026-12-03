@@ -1,5 +1,5 @@
 import { assertEquals, assertRejects, assertThrows } from '@std/assert';
-import { analyzeMeal, type AnalyzeDeps, type FoodMatch } from './analyze.ts';
+import { analyzeMeal, draftItemRows, type AnalyzeDeps, type FoodMatch } from './analyze.ts';
 import { MOCK_LUNCH, MockAdapter } from './ai/mock.ts';
 import { MEAL_PROMPT, MEAL_SCHEMA, parseMealAnalysis, SchemaError } from './ai/types.ts';
 import { selectAdapter } from './ai/select.ts';
@@ -421,4 +421,32 @@ Deno.test('조각 수 가드: 후보 칩으로 고른 음식도 그 칩의 무�
   const out = await analyzeMeal('m1', d);
   if (out.status !== 'draft') throw new Error('expected draft');
   assertEquals([out.items[0].count, out.items[0].ai_kcal, out.items[0].piece_guard], [6, 1800, false]);
+});
+
+// 리뷰 M-4: AI 호출 중 사용자가 직접 확정하면 save_meal_draft 가 false — 알림을 보내지 않고 superseded 로 끝낸다
+Deno.test('분석 중 끼니가 바뀌면(saveDraft=false) 알림 없이 superseded', async () => {
+  const notified: string[] = [];
+  const d = { ...deps(new MockAdapter(), [], notified), saveDraft: () => Promise.resolve(false) };
+  const out = await analyzeMeal('m1', d);
+  assertEquals(out.superseded, true);
+  assertEquals(notified, []);
+});
+
+Deno.test('저장되면(saveDraft=true) 알림 · superseded 없음', async () => {
+  const notified: string[] = [];
+  const d = { ...deps(new MockAdapter(), [], notified), saveDraft: () => Promise.resolve(true) };
+  const out = await analyzeMeal('m1', d);
+  assertEquals(out.superseded, undefined);
+  assertEquals(notified, ['done']);
+});
+
+Deno.test('draftItemRows: meal_items 칸 이름으로(낱개·조각 가드 포함)', async () => {
+  const saved: { items: Parameters<typeof draftItemRows>[0] }[] = [];
+  await analyzeMeal('m1', deps(new MockAdapter(), saved as unknown[]));
+  const rows = draftItemRows(saved[0].items);
+  assertEquals(rows.length, 6);
+  assertEquals(Object.keys(rows[0]).sort(), ['ai_kcal', 'ai_piece_guard', 'ai_single_piece', 'candidate_food_codes', 'candidate_kcal',
+    'chosen_name', 'confidence', 'count', 'food_code', 'has_broth', 'match_score', 'name_candidates', 'needs_check', 'portion_bucket',
+    'portion_multiplier', 'serving_kcal']);
+  assertEquals(rows[0].ai_single_piece, saved[0].items[0].single_piece);
 });

@@ -112,6 +112,8 @@ begin
   perform tests.eq((r ->> 'confirmed_kcal')::numeric, 75.2, '확정: 37.6 × 2개 = 75.2');
   perform tests.eq((select array[serving_kcal, portion_multiplier, confirmed_kcal] from meal_items where meal_id = m),
     array[37.6, 2.0, 75.2]::numeric[], '확정: 1개 kcal·개수·항목 kcal 저장');
+  -- 최근 음식(recent_foods)은 지금 시각 기준 30일 안 기록만 보인다. 확정 시각(10.14)이 30일을 넘기면 아래 확인이 시계에 따라 깨지므로 오늘로.
+  update meals set confirmed_at = now() where id = m;
 end $$;
 
 -- 최근 음식도 검색과 같은 칸(포장 크기·1회분 양·내 개입 수)
