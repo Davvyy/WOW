@@ -36,11 +36,13 @@ class _ActivityScreenState extends ConsumerState<ActivityScreen> {
     final src = act.source;
     // 삼성헬스 출처(이 기기에서 읽은 오늘 출처 또는 서버의 마지막 동기화 출처)일 때만 갤럭시 안내
     final samsung = isSamsungSource(src) || isSamsungSource(ch.source);
-    final iosPlatform = ch.platform == 'Apple 건강';
-    final ios = act.stepsManual > 0;
+    final remote = ref.read(apiProvider).isRemote;
+    // 플랫폼은 이 기기의 건강 원천으로 정한다(수동 걸음 유무로 정하면 수동 걸음 없는 iPhone 이 Health Connect 로 보였다).
+    // 모의 모드는 검수용 iPhone 변형(출처 Apple 건강)도 iPhone 으로 본다
+    final ios = ref.watch(healthSourceProvider).platformLabel == 'Apple 건강' || (!remote && act.source == 'Apple 건강');
+    final iosPlatform = ios || ch.platform == 'Apple 건강';
     final manualSource = act.hasManualSource && !ios;
     final zero = steps == 0;
-    final remote = ref.read(apiProvider).isRemote;
     // 검토 중: 서버 모드는 홈·순위와 같은 서버 값(오늘 순위표 내 행), 모의 모드는 걸음 급증 시나리오
     final lb = watchLeaderboard(ref);
     final reviewing = remote ? (lb?.meIn(lb.today)?.underReview ?? false) : steps > AppConfig.stepsSpikeAbs;
@@ -72,10 +74,6 @@ class _ActivityScreenState extends ConsumerState<ActivityScreen> {
                     : '1. 걸음을 기록하는 앱에서 Health Connect 로 보내기 켜기\n2. Health Connect 권한에서 챌로리 "걸음" 허용\n3. 챌로리를 다시 열거나 당겨서 새로고침',
                 color: null),
             Row(children: [
-              if (samsung) ...[
-                ChButton('삼성헬스 열기', small: true, kind: BtnKind.quiet, onPressed: () => showToast(context, '삼성헬스 앱에서 동기화를 켜 주세요')),
-                const SizedBox(width: 8),
-              ],
               ChButton('연결 진단', small: true, kind: BtnKind.quiet, onPressed: () => context.push(R.p4Check(ok: false))),
             ]),
           ], gap: 8)),
@@ -97,7 +95,7 @@ class _ActivityScreenState extends ConsumerState<ActivityScreen> {
             Kv(Txt.cap('검증 걸음(순위 반영)'), NumText(fmtInt(act.stepsTotal), size: 19, weight: FontWeight.w700)),
             Kv(Txt.cap('기록 걸음'), NumText(fmtInt(act.stepsRecorded ?? act.stepsTotal + act.stepsManual), size: 17)),
             Kv(Txt.cap('미인정'), Row(mainAxisSize: MainAxisSize.min, children: [NumText(fmtInt(act.stepsManual), size: 17), const SizedBox(width: 4), const Txt.cap('(수동 입력)')])),
-            const Txt.cap('직접 입력한 걸음은 순위에 들어가지 않아요(WasUserEntered).'),
+            const Txt.cap('직접 입력한 걸음은 순위에 들어가지 않아요.'),
           ], gap: 6)),
         );
       }

@@ -253,6 +253,7 @@ ChallengeSession sessionFromSummary(Map<String, dynamic> j, {String platformLabe
     stepsSpikeRatio: (rulesJson['steps_spike_ratio'] as num?)?.toDouble() ?? 2.5,
     rankEligible: p['rank_eligible'] as bool? ?? true,
     skipsUsedThisWeek: (j['skips_used_this_week'] as num?)?.toInt(),
+    warningCount: (p['warning_count'] as num?)?.toInt() ?? 0,
   );
 }
 

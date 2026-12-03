@@ -20,6 +20,15 @@ class _Remote extends MockChalloryApi {
   bool get isRemote => true;
 }
 
+class _SyncSpy extends _Remote {
+  final batches = <Map<String, dynamic>>[];
+  @override
+  Future<Map<String, dynamic>> syncActivity(Map<String, dynamic> batch) async {
+    batches.add(batch);
+    return const {};
+  }
+}
+
 /// 건강 원천 흉내: [days] 를 돌려주거나 [error] 를 던진다
 class _Health implements HealthSource {
   _Health({this.days = const [], this.error});
@@ -85,7 +94,7 @@ void main() {
   });
 
   test('서버 모드: 읽었다가 다음 읽기에 실패하면 지난 값을 남기지 않는다', () async {
-    final h = _Health(days: [HealthDay(localDate: '2026-10-13', stepsTotal: 8120)]);
+    final h = _Health(days: [HealthDay(localDate: todayKst(), stepsTotal: 8120)]);
     final c = remote(health: h);
     await c.read(activityProvider.notifier).refresh();
     expect(c.read(activityProvider).stepsTotal, 8120);
@@ -94,9 +103,23 @@ void main() {
     _expectEmpty(c.read(activityProvider));
   });
 
+  test('서버 모드: 오늘을 못 읽고 지난 날만 읽었으면 지난 날만 올리고 오늘 걸음은 비워 둔다', () async {
+    final api = _SyncSpy();
+    final yesterday = kstWindowDates(DateTime.now())[1];
+    final c = ProviderContainer(overrides: [
+      apiProvider.overrideWithValue(api),
+      authServiceProvider.overrideWithValue(MockAuthService(true)),
+      healthSourceProvider.overrideWithValue(_Health(days: [HealthDay(localDate: yesterday, stepsTotal: 12000)])),
+    ]);
+    addTearDown(c.dispose);
+    expect(await c.read(activityProvider.notifier).refresh(), isTrue);
+    expect([for (final d in api.batches.single['days'] as List) d['local_date']], [yesterday]);
+    _expectEmpty(c.read(activityProvider));
+  });
+
   group('출처 이름(D77): 안드로이드를 모두 삼성헬스로 부르지 않는다', () {
     Future<String> sourceOf(List<HealthOrigin> sources, {String platform = 'Health Connect'}) async {
-      final h = _Health(days: [HealthDay(localDate: '2026-10-13', stepsTotal: 5000, sources: sources)])..label = platform;
+      final h = _Health(days: [HealthDay(localDate: todayKst(), stepsTotal: 5000, sources: sources)])..label = platform;
       final c = remote(health: h);
       await c.read(activityProvider.notifier).refresh();
       return c.read(activityProvider).source;
@@ -123,7 +146,7 @@ void main() {
 
   test('로그아웃하면 걸음을 비운다(다른 계정에 남지 않게)', () async {
     final auth = MockAuthService(true);
-    final c = remote(health: _Health(days: [HealthDay(localDate: '2026-10-13', stepsTotal: 8120)]), auth: auth);
+    final c = remote(health: _Health(days: [HealthDay(localDate: todayKst(), stepsTotal: 8120)]), auth: auth);
     c.listen(activityProvider, (_, _) {});
     await c.read(activityProvider.notifier).refresh();
     expect(c.read(activityProvider).stepsTotal, 8120);

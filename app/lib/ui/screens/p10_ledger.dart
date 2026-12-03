@@ -160,7 +160,30 @@ class _LedgerScreenState extends ConsumerState<LedgerScreen> {
     }
 
     final out = <Widget>[];
-    if (active != null) {
+    // 경고 n/3(06 P10 '판정 완료(경고 N/3)'): 서버 participants.warning_count
+    final warns = currentSession.warningCount;
+    if (warns > 0) {
+      out.add(Align(
+          alignment: Alignment.centerLeft,
+          child: warns >= 3
+              ? const ChChip('경고 3/3 · 순위 제외', tone: Tone.review, icon: Icons.policy_rounded)
+              : ChChip('경고 $warns/3', tone: Tone.warn, icon: Icons.warning_rounded)));
+    }
+    // 소명 기한이 지났으면 입력 폼 대신 기간 만료 안내(06 P10 '소명 기간 만료')
+    final expired = active != null && active.status != 'appealed' && !_sent && active.slaDueAt != null &&
+        ref.read(clockProvider)().isAfter(active.slaDueAt!);
+    if (expired) {
+      final reason = reasonText[active.reasonTemplate ?? active.type] ?? (active.type == 'report' ? '신고가 접수돼 기록을 확인 중이에요' : '기록을 확인 중이에요');
+      final day = active.localDate == null ? '' : '${fmtMd(active.localDate!)} · ';
+      out.add(InfoBanner(
+        tone: Tone.neutral,
+        icon: Icons.schedule_rounded,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Txt('$day$reason · 검토 중', weight: FontWeight.w600),
+          Txt.cap('설명 기간이 지났어요. 남겨 둔 기록으로 확인하고 결과를 알려드려요.'),
+        ]),
+      ));
+    } else if (active != null) {
       final reason = reasonText[active.reasonTemplate ?? active.type] ?? (active.type == 'report' ? '신고가 접수돼 기록을 확인 중이에요' : '기록을 확인 중이에요');
       final day = active.localDate == null ? '' : '${fmtMd(active.localDate!)} · ';
       if (active.status == 'appealed' || _sent) {
@@ -220,7 +243,7 @@ class _LedgerScreenState extends ConsumerState<LedgerScreen> {
         ]),
       ));
     }
-    if (ref.watch(phaseProvider) == ChallengePhase.published) out.add(_objectionCard(context, already: hasObjection));
+    if (ref.watch(phaseProvider) == ChallengePhase.published && !ref.watch(archivedProvider)) out.add(_objectionCard(context, already: hasObjection));
     return out;
   }
 

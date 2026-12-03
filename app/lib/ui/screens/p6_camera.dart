@@ -206,16 +206,21 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                 initialValue: _slot,
                 onSelected: (s) => setState(() => _slot = s),
                 itemBuilder: (_) => [for (final s in MealSlot.values) PopupMenuItem(value: s, child: Text(slotLabel[s]!))],
+                // 누르는 영역 48dp(06 §5): 보이는 칩은 그대로 두고 위아래 투명 여백으로 키운다
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(color: const Color(0x24FFFFFF), borderRadius: BorderRadius.circular(999)),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    const Icon(Icons.schedule_rounded, size: 14, color: Colors.white),
-                    const SizedBox(width: 4),
-                    Txt(slotLabel[_slot]!, size: 13, weight: FontWeight.w600, color: Colors.white),
-                    const SizedBox(width: 2),
-                    const Icon(Icons.expand_more_rounded, size: 16, color: Colors.white),
-                  ]),
+                  constraints: const BoxConstraints(minHeight: 48),
+                  alignment: Alignment.center,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(color: const Color(0x24FFFFFF), borderRadius: BorderRadius.circular(999)),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      const Icon(Icons.schedule_rounded, size: 14, color: Colors.white),
+                      const SizedBox(width: 4),
+                      Txt(slotLabel[_slot]!, size: 13, weight: FontWeight.w600, color: Colors.white),
+                      const SizedBox(width: 2),
+                      const Icon(Icons.expand_more_rounded, size: 16, color: Colors.white),
+                    ]),
+                  ),
                 ),
               ),
               const SizedBox(width: 44),
@@ -275,14 +280,15 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
               Semantics(
                 button: true,
                 label: '촬영',
+                // 카메라가 준비되기 전에는 끈다(사진 없이 눌리면 사진 없는 '분석 중' 끼니가 생긴다)
                 child: GestureDetector(
-                  onTap: _failed ? null : _shutter,
+                  onTap: _failed || _controller?.value.isInitialized != true ? null : _shutter,
                   child: Container(
                     width: 72,
                     height: 72,
                     decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 4)),
                     alignment: Alignment.center,
-                    child: Container(width: 56, height: 56, decoration: BoxDecoration(color: _busy ? const Color(0xAAFFFFFF) : Colors.white, shape: BoxShape.circle)),
+                    child: Container(width: 56, height: 56, decoration: BoxDecoration(color: _busy || _controller?.value.isInitialized != true ? const Color(0xAAFFFFFF) : Colors.white, shape: BoxShape.circle)),
                   ),
                 ),
               ),

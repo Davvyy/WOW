@@ -132,6 +132,26 @@ void main() {
     expect(await up.retryPending(force: true), hasLength(1));
   });
 
+  test('다른 사용자가 남긴 대기 사진은 올리지 않고 버린다(로그아웃 뒤 다른 계정)', () async {
+    final api = _FlakyApi()..failOn['meals'] = const ApiException(0, 'offline');
+    expect(await MealUploader(api, store: FilePendingStore.at(dir), currentUser: () => 'user-a').submit(photo(), localTag: 'lunch'), isNull);
+    final b = MealUploader(api, store: FilePendingStore.at(dir), currentUser: () => 'user-b');
+    expect(await b.restore(), isEmpty);
+    expect(await b.retryPending(force: true), isEmpty);
+    expect(api.queuedFlags, [false], reason: 'B 계정으로 다시 보내지 않음');
+    expect(files(), isEmpty);
+  });
+
+  test('clear(): 대기열과 파일을 모두 지운다(로그아웃·계정 삭제)', () async {
+    final api = _FlakyApi()..failOn['meals'] = const ApiException(0, 'offline');
+    final up = MealUploader(api, store: FilePendingStore.at(dir));
+    await up.submit(photo(), localTag: 'lunch');
+    expect(files(), hasLength(2));
+    await up.clear();
+    expect(up.pending, isEmpty);
+    expect(files(), isEmpty);
+  });
+
   test('고른 끼니는 대기열에서 다시 보낼 때도 그 끼니로(D55·D58)', () async {
     final api = _FlakyApi()..failOn['meals'] = const ApiException(0, 'offline');
     expect(await MealUploader(api, store: FilePendingStore.at(dir)).submit(photo(), localTag: 'snack'), isNull);

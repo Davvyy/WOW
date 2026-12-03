@@ -26,7 +26,11 @@ class ChallengeSession {
     this.stats,
     this.joinOpen = true,
     this.skipsUsedThisWeek,
+    this.warningCount = 0,
   });
+
+  /// 받은 경고 수(participants.warning_count, 3회면 순위 제외). 모의·이전 서버는 0
+  final int warningCount;
 
   final ChallengeInfo challenge;
   final MeInfo me;
@@ -87,6 +91,7 @@ class ChallengeSession {
         stats: stats,
         joinOpen: joinOpen,
         skipsUsedThisWeek: skipsUsedThisWeek,
+        warningCount: warningCount,
       );
 
   ChalloryEngine get engine => ChalloryEngine(rules);

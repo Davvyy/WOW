@@ -149,7 +149,7 @@ void main() {
     });
   });
 
-  testWidgets('서버 모드 P7: 이번 주 건너뜀을 안 썼으면 "건너뜀 (남은 3회)"', (tester) async {
+  testWidgets('서버 모드 P7: 이번 주 건너뜀을 안 썼으면 오늘 쓸 수 있는 횟수(하루 2회 < 주 3회) "건너뜀 (남은 2회)"', (tester) async {
     tester.view.physicalSize = const Size(420, 2600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -163,7 +163,7 @@ void main() {
       child: MaterialApp.router(theme: buildTheme(Brightness.light), routerConfig: router),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('건너뜀 (남은 3회)'), findsOneWidget);
-    expect(find.text('건너뜀 (남은 2회)'), findsNothing);
+    expect(find.text('건너뜀 (남은 2회)'), findsOneWidget, reason: '하루 한도(D84)가 먼저 걸린다');
+    expect(find.text('건너뜀 (남은 3회)'), findsNothing);
   });
 }

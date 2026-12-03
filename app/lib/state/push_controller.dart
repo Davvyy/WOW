@@ -7,6 +7,8 @@ import 'package:path_provider/path_provider.dart';
 
 import '../core/config.dart';
 import '../core/engine/engine.dart' show MealSlot;
+import '../services/api/challory_api.dart' show ApiException;
+import '../services/health/health_models.dart' show kstDateString, toKstWall;
 import '../services/push/push_service.dart';
 import 'app_state.dart';
 import 'app_version.dart';
@@ -77,18 +79,24 @@ class DailyResult extends PushEvent {
 
 /// N-02 저녁 리마인드. confirm: 오늘 끼니를 다시 읽음(P7 그 끼니) · sync: 받자마자 건강 데이터를 읽어 올림([synced])
 class Reminder extends PushEvent {
-  const Reminder(this.kind, this.message, {this.slot, this.synced = false, required super.opened});
+  const Reminder(this.kind, this.message, {this.slot, this.synced = false, this.localDate, required super.opened});
   final String kind;
   final String message;
   final MealSlot? slot;
+
+  /// 알림 대상 날짜(KST 'YYYY-MM-DD', payload local_date). 오늘이 아니면 오늘 끼니를 열지 않는다
+  final String? localDate;
   final bool synced;
   bool get isSync => kind == 'sync';
 }
 
 /// N-04 분석 완료 → 그 끼니가 초안이 됨(P7)
 class DraftReady extends PushEvent {
-  const DraftReady(this.slot, {this.mealId, required super.opened});
+  const DraftReady(this.slot, {this.mealId, this.date, required super.opened});
   final MealSlot slot;
+
+  /// 지난 날 끼니면 그 날짜(KST 'YYYY-MM-DD') — P7 을 그 날짜로 연다. 오늘 끼니면 null
+  final String? date;
 
   /// 분석이 끝난 서버 끼니 id(P7 이 이 끼니를 연다)
   final String? mealId;
@@ -195,8 +203,21 @@ class PushController {
       if (id != null) _ref.read(selectedChallengeProvider.notifier).select(id);
     }
     if (m.isAnalysisDone) {
-      final slot = await _ref.read(mealsProvider.notifier).applyAnalysisPush(m.mealId!, hint: m.slot);
-      if (slot != null) _emit(DraftReady(slot, mealId: m.mealId, opened: opened));
+      final meals = _ref.read(mealsProvider.notifier);
+      var slot = await meals.applyAnalysisPush(m.mealId!, hint: m.slot);
+      String? date;
+      if (meals.byKey(m.mealId!) == null) {
+        // 오늘 목록에 없음(전날 저녁 사진의 알림을 다음 날 누름 등): 서버에서 그 끼니의 날짜를 읽어 그 날짜로 연다
+        try {
+          final sm = await _ref.read(apiProvider).fetchMeal(m.mealId!);
+          final d = sm?.localDate ?? (sm?.capturedAt == null ? null : kstDateString(toKstWall(sm!.capturedAt!)));
+          if (d != null && d != todayKst()) date = d;
+          slot = sm?.slot ?? slot;
+        } on ApiException {
+          // 못 읽으면 오늘 끼니로 열고, P7 이 '기록을 찾지 못했어요'로 홈에 돌아간다
+        }
+      }
+      if (slot != null) _emit(DraftReady(slot, mealId: m.mealId, date: date, opened: opened));
     } else if (m.isReminder) {
       final kind = m.reminderKind;
       if (kind == 'sync') {
@@ -205,7 +226,8 @@ class PushController {
         _emit(Reminder(kind, m.body ?? '앱을 열면 걸음이 동기화돼요', synced: synced, opened: opened));
       } else {
         await _ref.read(mealsProvider.notifier).loadToday();
-        _emit(Reminder(kind, m.body ?? '사진이 확정을 기다려요', slot: m.slot, opened: opened));
+        final d = m.localDate;
+        _emit(Reminder(kind, m.body ?? '사진이 확정을 기다려요', slot: m.slot, localDate: d == null ? null : kstDateString(d), opened: opened));
       }
     } else if (m.isDailyResult) {
       // 확정 시각(규칙 finalize_time, 기본 09:00) 배치가 어제 점수·누적·순위 스냅샷을 확정했으므로 잠정 값을 버린다

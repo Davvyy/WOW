@@ -437,8 +437,11 @@ class ServerMealItem {
 
 class ServerMeal {
   const ServerMeal({required this.id, required this.status, required this.version, this.aiKcal, this.confirmedKcal, this.items = const [],
-      this.slot, this.capturedAt, this.lateUpload = false, this.engine, this.hasPhoto});
+      this.slot, this.capturedAt, this.lateUpload = false, this.engine, this.hasPhoto, this.localDate});
   final String id;
+
+  /// 끼니가 속한 날짜(KST, 'YYYY-MM-DD'). 응답에 열이 없으면 null
+  final String? localDate;
 
   /// 사진이 붙은 끼니인지(meals.photo_id). 검색·직접 입력 끼니는 false. 응답에 열이 없으면 null(모름)
   final bool? hasPhoto;
@@ -464,6 +467,7 @@ class ServerMeal {
         lateUpload: j['late_upload'] as bool? ?? false,
         engine: j['engine'] as String?,
         hasPhoto: j.containsKey('photo_id') ? j['photo_id'] != null : null,
+        localDate: j['local_date'] as String?,
       );
 }
 

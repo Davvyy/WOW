@@ -274,7 +274,7 @@ class ChButton extends StatelessWidget {
       child: Opacity(
         opacity: enabled ? 1 : 0.45,
         child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: small ? 44 : 48),
+          constraints: const BoxConstraints(minHeight: 48, minWidth: 48), // 작은 버튼도 누르는 영역은 48dp(06 §5)
           child: Center(
             widthFactor: small ? 1 : null,
             child: Material(
@@ -310,7 +310,7 @@ class ChLink extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 44),
+        constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           Text(label, style: T.body(c, w: FontWeight.w600, color: c.brand)),
           if (trailing) Icon(Icons.chevron_right_rounded, size: 18, color: c.brand),
@@ -335,8 +335,8 @@ class ChCheck extends StatelessWidget {
         customBorder: const CircleBorder(),
         onTap: onChanged == null ? null : () => onChanged!(!value),
         child: SizedBox(
-          width: 44,
-          height: 44,
+          width: 48,
+          height: 48,
           child: Center(
             child: Container(
               width: 24,
@@ -371,7 +371,7 @@ class ChSwitch extends StatelessWidget {
         onTap: onChanged == null ? null : () => onChanged!(!value),
         child: SizedBox(
           width: 52,
-          height: 44,
+          height: 48,
           child: Center(
             child: AnimatedContainer(
               duration: reduceMotion(context) ? Duration.zero : const Duration(milliseconds: 150),
@@ -380,7 +380,8 @@ class ChSwitch extends StatelessWidget {
               padding: const EdgeInsets.all(3),
               alignment: value ? Alignment.centerRight : Alignment.centerLeft,
               decoration: BoxDecoration(color: value ? c.brand : c.borderStrong, borderRadius: BorderRadius.circular(999)),
-              child: Container(width: 20, height: 20, decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle)),
+              // 켜짐 손잡이는 onBrand: 다크 모드 brand(#5FD3D5) 위 흰 손잡이는 대비가 약 1.8:1 이었다
+              child: Container(width: 20, height: 20, decoration: BoxDecoration(color: value ? c.onBrand : Colors.white, shape: BoxShape.circle)),
             ),
           ),
         ),

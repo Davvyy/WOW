@@ -63,4 +63,15 @@ void main() {
     expect(_cell(dayOf(9)), findsOneWidget);
     expect(_cell(dayOf(10)), findsNothing);
   });
+
+  testWidgets('M3 확정 표시(체크·"확정됨")는 그날 장부가 확정된 날에만 — 오늘(잠정)에는 없다', (tester) async {
+    final container = await pumpApp(tester, location: R.home);
+    final today = container.read(selectedDayProvider);
+    container.read(selectedDayProvider.notifier).set(today - 1);
+    await tester.pumpAndSettle();
+    final start = curChallenge.start;
+    DateTime dayOf(int n) => DateTime(start.year, start.month, start.day + n - 1);
+    expect(find.bySemanticsLabel(RegExp('^${dayOf(today).month}월 ${dayOf(today).day}일 .요일 확정됨')), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('^${dayOf(today - 2).month}월 ${dayOf(today - 2).day}일 .요일 확정됨')), findsOneWidget);
+  });
 }

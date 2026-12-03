@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show max, min;
 import 'dart:typed_data';
@@ -229,7 +230,28 @@ final mealUploaderProvider = Provider<MealUploader>((ref) => MealUploader(
           ? FilePendingStore(() async => Directory('${(await getApplicationSupportDirectory()).path}/upload_queue'))
           : MemoryPendingStore(),
       shareStore: ref.watch(sharePhotoStoreProvider),
+      currentUser: () => ref.read(authServiceProvider).userId,
     ));
+
+/// 로그아웃·계정 삭제 때 이 기기에 남은 사용자 자료를 지운다: 업로드 대기 사진, 공유용 사진, 서버 사진 캐시, 오늘 끼니 목록.
+/// 남겨 두면 같은 폰에서 다음에 로그인한 사용자의 계정으로 대기 사진이 올라가고, 이전 사용자의 끼니가 보인다.
+class LocalUserData {
+  LocalUserData(this._ref);
+  final Ref _ref;
+
+  Future<void> clear() async {
+    try {
+      await _ref.read(mealUploaderProvider).clear();
+    } catch (_) {}
+    try {
+      await _ref.read(sharePhotoStoreProvider).clear();
+    } catch (_) {}
+    _ref.read(serverPhotoCacheProvider).clear();
+    _ref.invalidate(mealsProvider);
+  }
+}
+
+final localUserDataProvider = Provider<LocalUserData>((ref) => LocalUserData(ref));
 
 /// 공유 카드용 사진 7일 보관(서버 모드는 앱 전용 폴더, 모의 모드는 메모리)
 final sharePhotoStoreProvider = Provider<SharePhotoStore>((ref) => AppConfig.hasSupabase
@@ -292,7 +314,8 @@ String apiErrorText(Object e) {
   if (e is ApiException) {
     switch (e.status) {
       case 0:
-        return '연결이 불안정해요. 연결되면 다시 보낼게요';
+        // 자동으로 다시 보내는 것은 사진 업로드 대기열뿐이다 — 여기서는 약속하지 않는다
+        return '연결이 불안정해요. 연결을 확인하고 다시 해 주세요';
       case 412:
         return '다른 기기에서 먼저 바뀌었어요. 새로 불러온 뒤 다시 확정해 주세요';
       case 429:
@@ -435,6 +458,9 @@ class PhaseNotifier extends Notifier<ChallengePhase> {
 
 final phaseProvider = NotifierProvider<PhaseNotifier, ChallengePhase>(PhaseNotifier.new);
 
+/// 종료(archived)된 챌린지: 결과 화면은 발표(published)와 같지만 이의 기간이 끝나 열람만 할 수 있다(06 '종료된 챌린지 · 열람만 가능해요')
+final archivedProvider = Provider<bool>((ref) => ref.watch(sessionProvider).value?.status == 'archived');
+
 // ---------- 활동 ----------
 class ActivityNotifier extends Notifier<TodayActivity> {
   /// 지금 값이 누구의 걸음인지(로그인 사용자). 바뀌면 비운다.
@@ -483,7 +509,12 @@ class ActivityNotifier extends Notifier<TodayActivity> {
       synced = true;
     } on ApiException catch (_) {}
     if (!ref.mounted || who != _userId) return synced;
-    final d = days.first;
+    // 오늘을 못 읽었으면(지난 날만 읽힘) 지난 날 값을 오늘 걸음으로 보이지 않는다
+    final d = days.where((x) => x.localDate == todayKst()).firstOrNull;
+    if (d == null) {
+      if (ref.read(apiProvider).isRemote) state = noTodayActivity;
+      return synced;
+    }
     final wall = toKstWall(DateTime.now());
     String two(int n) => n.toString().padLeft(2, '0');
     state = TodayActivity(
@@ -573,8 +604,21 @@ class MealsNotifier extends Notifier<List<MealRecord>> {
   /// 마지막 [capture] 가 더한 끼니의 키(오류로 빠졌으면 null). '지금 확정'은 이 끼니의 P7 을 열어 분석을 기다린다.
   String? lastCapturedKey;
 
+  /// 지금 목록이 누구의 끼니인지(로그인 사용자). 바뀌면 비운다.
+  String? _userId;
+
   @override
   List<MealRecord> build() {
+    _userId = ref.read(authServiceProvider).userId;
+    // 로그아웃·계정 전환: 이전 계정의 끼니를 남기지 않는다(새 계정은 loadToday 로 채운다)
+    ref.listen(authChangesProvider, (_, _) {
+      final uid = ref.read(authServiceProvider).userId;
+      if (uid == _userId) return;
+      _userId = uid;
+      lastCapturedKey = null;
+      lastCapturedSlot = null;
+      state = ref.read(apiProvider).isRemote ? const [] : _keyed(buildTodayMeals());
+    });
     if (_initial != null) return _keyed(_initial);
     // 서버 연결 시 빈 목록으로 시작하고 loadToday() 로 채운다. 모의 모드는 프로토타입 시드.
     if (ref.read(apiProvider).isRemote) return const [];
@@ -597,6 +641,22 @@ class MealsNotifier extends Notifier<List<MealRecord>> {
   }
 
   static String _newKey() => 'local-${newUuidV4()}';
+
+  /// 연결 오류로 끝난 요청의 멱등 키(요청 내용 → 키). 같은 내용으로 다시 보내면 같은 키를 써서,
+  /// 응답만 잃은 경우(서버는 처리함) 서버가 처음 결과를 돌려주게 한다. 성공·다른 오류면 지운다.
+  /// 내용이 다르면 새 키(같은 키에 다른 본문은 서버가 409 로 거절).
+  final _retryKeys = <String, String>{};
+
+  String _idemKey(String request) => _retryKeys[request] ??= newUuidV4();
+
+  void _settleKey(String request, Object? error) {
+    if (error is ApiException && error.status == 0) return; // 같은 내용으로 다시 보낼 때 그대로
+    _retryKeys.remove(request);
+  }
+
+  /// 확정·직접 입력이 안 됐을 때 문구: 연결 오류는 다시 보내 주지 않으니 다시 확정하라고 알린다
+  static String _confirmErrorText(Object e) =>
+      e is ApiException && e.status == 0 ? '연결이 불안정해 확정하지 못했어요. 연결을 확인하고 다시 확정해 주세요' : apiErrorText(e);
 
   /// [key](로컬 키 또는 서버 id)의 끼니. 없으면 null.
   MealRecord? byKey(String key) => state.where((m) => m.matches(key)).firstOrNull;
@@ -661,23 +721,29 @@ class MealsNotifier extends Notifier<List<MealRecord>> {
     found == null ? _add(next) : _put(next);
     final api = ref.read(apiProvider);
     final wire = [for (final it in items) mealItemToWire(it)];
+    final date = todayKst();
+    final request = prev.serverId != null
+        ? 'confirm|${prev.serverId}|${prev.version}|${jsonEncode(wire)}'
+        : 'manual|${prev.slot.name}|$date|${jsonEncode(wire)}';
     try {
       final ConfirmResult r;
       if (prev.serverId != null) {
-        r = await api.confirmMeal(prev.serverId!, prev.version, wire, idempotencyKey: newUuidV4());
+        r = await api.confirmMeal(prev.serverId!, prev.version, wire, idempotencyKey: _idemKey(request));
       } else if (api.isRemote || prev.status == MealStatus.empty || prev.noAnalysis || prev.status == MealStatus.skipped) {
-        r = await api.createManualMeal(prev.slot, wire, localDate: todayKst(), idempotencyKey: newUuidV4());
+        r = await api.createManualMeal(prev.slot, wire, localDate: date, idempotencyKey: _idemKey(request));
       } else {
         return null; // 모의 시드 끼니(서버 행 없음)
       }
+      _settleKey(request, null);
       if (!ref.mounted) return null;
       final cur = byKey(local);
       if (cur != null) _put(cur.copyWith(serverId: r.mealId, version: r.version, kcal: r.confirmedKcal));
       if (api.isRemote) ref.invalidate(ledgerProvider); // 서버가 잠정 점수를 다시 계산함
       return null;
     } catch (e) {
+      _settleKey(request, e);
       if (ref.mounted) found == null ? _drop(local) : _put(prev);
-      return apiErrorText(e);
+      return _confirmErrorText(e);
     }
   }
 
@@ -687,13 +753,17 @@ class MealsNotifier extends Notifier<List<MealRecord>> {
     if (!canSkipSlot(state, slot, snackKcal: engine.rules.snackKcal)) return '이미 기록이 있는 끼니는 건너뛸 수 없어요';
     final rec = MealRecord(slot: slot, status: MealStatus.skipped, localKey: _newKey());
     _add(rec);
+    final date = todayKst();
+    final request = 'skip|$date|${slot.name}';
     try {
       final api = ref.read(apiProvider);
-      final r = await api.skipMeal(todayKst(), slot, idempotencyKey: newUuidV4());
+      final r = await api.skipMeal(date, slot, idempotencyKey: _idemKey(request));
+      _settleKey(request, null);
       if (api.isRemote && ref.mounted) ref.invalidate(ledgerProvider);
       if (r.overLimit && ref.mounted) return '이번 주 건너뜀 한도를 넘어 대체값으로 계산돼요';
       return null;
     } catch (e) {
+      _settleKey(request, e);
       if (ref.mounted) _drop(rec.localKey!);
       return apiErrorText(e);
     }
@@ -746,11 +816,14 @@ class MealsNotifier extends Notifier<List<MealRecord>> {
   /// 서버는 고른 끼니로 저장하지만(D58), 응답 슬롯이 다르면 그 슬롯으로 옮긴다.
   Future<String?> capture(MealSlot slot, String time, {bool aiConsent = true, Uint8List? photo, DateTime? capturedAt}) async {
     lastCapturedSlot = null;
+    lastCapturedKey = null;
+    // 서버 모드에서 사진 없이는 촬영 끼니를 만들지 않는다: 사진도 서버 끼니도 없는 "분석 중" 줄만 남는다
+    if (photo == null && ref.read(apiProvider).isRemote) return '사진을 찍지 못했어요. 카메라가 준비되면 다시 찍어 주세요';
     final key = _newKey();
     lastCapturedKey = key;
     _add(MealRecord(slot: slot, localKey: key, time: time, status: MealStatus.captured, noAnalysis: !aiConsent, pendingUpload: photo != null));
     if (photo == null) {
-      if (!aiConsent || ref.read(apiProvider).isRemote) return null;
+      if (!aiConsent) return null;
       // 사진 없는 모의 경로(테스트·카메라 없는 환경): 2초 뒤 모의 초안
       Future.delayed(const Duration(seconds: 2), () {
         if (!ref.mounted) return;

@@ -228,7 +228,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       if (inn.pendingSlots.isNotEmpty) caption = '${inn.pendingSlots.map((s) => slotLabel[s]).join('·')} 확정 대기 → ${subOf(inn.pendingSlots)} kcal로 잠정 계산 중 · 검색으로 확정하면 반영';
       if (inn.draftSlots.isNotEmpty) caption = '${slotLabel[inn.draftSlots.first.slot]} 미확정 → ${fmtInt(inn.draftSlots.first.value)} kcal로 잠정 계산 중 · 확정하면 반영';
       if (sim.score.floorApplied) caption = '섭취 하한 ${fmtInt(sim.score.fP)} 적용';
-      if (row != null && row.hasRevision) caption = '저녁 무효 → 대체값 ${fmtM(inn.substituteFor(MealSlot.dinner))} 적용 · ${fmtK1(row.sBefore!)} → ${fmtK1(row.s)}점';
+      if (row != null && row.hasRevision) {
+        // 무효 처리된 끼니가 있으면 그 끼니의 대체값, 없으면(걸음·하향 수정 등) 점수 변화만
+        final rev = revisionLabel(row);
+        final change = row.sBefore == null ? '' : ' · ${fmtK1(row.sBefore!)} → ${fmtK1(row.s)}점';
+        caption = rev.voided.isNotEmpty
+            ? '${rev.voided.map((s) => slotLabel[s]).join('·')} 무효 → 대체값 ${subOf(rev.voided)} 적용$change'
+            : '판정으로 정정됐어요$change';
+      }
     }
 
     // 반영률: 순위표 내 줄·서버 fill 과 같은 계산(D69, coverageCells)
@@ -295,7 +302,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     } else if (phase == ChallengePhase.closing) {
       statusChip = const ChChip('최종 집계 중', tone: Tone.review, icon: Icons.hourglass_top_rounded);
     } else if (phase == ChallengePhase.published) {
-      statusChip = const ChChip('결과 확정', tone: Tone.good, icon: Icons.verified_rounded);
+      statusChip = ref.watch(archivedProvider)
+          ? const ChChip('종료 · 열람 전용', tone: Tone.good, icon: Icons.lock_rounded)
+          : const ChChip('결과 확정', tone: Tone.good, icon: Icons.verified_rounded);
     } else if (reviewing) {
       // 설명은 위 검토 배너 한 곳에서. 여기는 짧은 표시만
       statusChip = const ChChip('검토 중', tone: Tone.review, icon: Icons.policy_rounded);
@@ -306,7 +315,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           ChChip(pastDayChipText(date, isFinal: true, finalizeTime: currentSession.finalizeTime), tone: Tone.good, icon: Icons.check_rounded)
         else
           ChChip(pastDayChipText(date, isFinal: false, finalizeTime: currentSession.finalizeTime), icon: Icons.schedule_rounded),
-        if (row != null && row.hasRevision) const ChChip('정정됨 · 저녁 무효', tone: Tone.warn, icon: Icons.history_rounded),
+        if (row != null && row.hasRevision) ChChip(revisionLabel(row).chip, tone: Tone.warn, icon: Icons.history_rounded),
         if (row != null && row.check) const ChChip('점검 기간 · 누적 미반영', icon: Icons.fact_check_rounded),
       ]);
     } else {
@@ -317,6 +326,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
     // 7칸 창: 고른 날이 5번째 칸에 오되, 오늘(마지막 날을 넘지 않게)에서 끝난다 — 고를 수 없는 미래 칸은 넣지 않는다
     final int dayStart = (day - 4).clamp(1, math.max(1, math.min(ch.days, ch.dayIndex) - 6));
+    // 체크·'확정됨'은 그날 장부 행이 확정(is_final)일 때만. 오늘·확정 전 어제는 표시하지 않는다
+    final finalDays = {for (final r in watchLedger(ref) ?? const <LedgerRow>[]) if (!r.provisional) r.d};
     final strip = Row(children: [
       for (var i = 0; i < 7; i++)
         Expanded(
@@ -325,11 +336,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             final dt = _dateOf(dd);
             final future = dd > ch.dayIndex || dd < firstSelectableDay; // 오늘 이후·참가 이전은 고를 수 없다
             final sel = dd == day;
+            final done = !future && finalDays.contains(dd);
             final wk = weekdayKo(dt);
             return Semantics(
               button: !future,
               selected: sel,
-              label: '${dt.month}월 ${dt.day}일 $wk요일${sel ? ' 선택됨' : (!future ? ' 확정됨' : '')}',
+              label: '${dt.month}월 ${dt.day}일 $wk요일${sel ? ' 선택됨' : (done ? ' 확정됨' : '')}',
               excludeSemantics: true,
               child: InkWell(
                 borderRadius: BorderRadius.circular(10),
@@ -341,7 +353,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                     NumText('${dt.day}', size: 20, weight: FontWeight.w700, color: sel ? c.onBrand : (future ? c.borderStrong : c.fg)),
                     Txt(wk, size: 11, color: sel ? c.onBrand : (future ? c.borderStrong : c.fg2)),
-                    SizedBox(height: 12, child: !future && !sel ? Icon(Icons.check_rounded, size: 12, color: c.good) : null),
+                    SizedBox(height: 12, child: done && !sel ? Icon(Icons.check_rounded, size: 12, color: c.good) : null),
                   ]),
                 ),
               ),
@@ -376,8 +388,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             _ => ChCard(
                 color: c.brandSoft,
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: spaced([
-                  Txt.title('최종 결과 · 이의 기간 ~${ch.objectionUntil}'),
-                  Txt.cap('최종 ${myFinal.rank == 0 ? '순위 제외' : '${myFinal.rank}위'} · 누적 ${fmtK1(myFinal.score ?? 0)}점. 결과에 이의가 있으면 점수 장부에서 1회 남길 수 있어요.'),
+                  Txt.title(ref.watch(archivedProvider) ? '종료된 챌린지 · 열람만 가능해요' : '최종 결과 · 이의 기간 ~${ch.objectionUntil}'),
+                  Txt.cap('최종 ${myFinal.rank == 0 ? '순위 제외' : '${myFinal.rank}위'} · 누적 ${fmtK1(myFinal.score ?? 0)}점.'
+                      '${ref.watch(archivedProvider) ? '' : ' 결과에 이의가 있으면 점수 장부에서 1회 남길 수 있어요.'}'),
                   ChLink('최종 순위 보기', onTap: () => context.go(R.rank)),
                 ], gap: 6)),
               ),
@@ -434,7 +447,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               child: phase == ChallengePhase.published
                   ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       scoreLine('최종 누적 ', myFinal.score ?? 0),
-                      Txt.cap('${myFinal.rank == 0 ? '순위에는 들어가지 않아요' : '최종 ${myFinal.rank}위'} · ${finalRows.where((r) => !r.aggregating).length}명'),
+                      Txt.cap('${myFinal.rank == 0 ? rankOutLabel(rankEligible: currentSession.rankEligible, warningCount: currentSession.warningCount) : '최종 ${myFinal.rank}위'} · ${finalRows.where((r) => !r.aggregating).length}명'),
                     ])
                   : inCheck
                   ? Txt('점검 기간 · ${fmtMd(firstCounted)}부터 누적 반영', size: 14, color: c.fg2, maxLines: 1)
@@ -442,7 +455,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       scoreLine('누적 ', cumulative),
                       Row(children: [
                         Flexible(
-                          child: Txt.cap(cumMe.rank == 0 ? '순위에는 들어가지 않아요' : '$rankScoreText잠정 ${cumMe.rank}위${reviewing ? ' · 검토 중' : ''}', maxLines: 1),
+                          child: Txt.cap(
+                              cumMe.rank == 0
+                                  ? rankOutLabel(rankEligible: currentSession.rankEligible, warningCount: currentSession.warningCount)
+                                  : '$rankScoreText잠정 ${cumMe.rank}위${reviewing ? ' · 검토 중' : ''}',
+                              maxLines: 1),
                         ),
                         if (cumMe.delta > 0) ...[
                           const SizedBox(width: 4),

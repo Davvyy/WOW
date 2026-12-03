@@ -49,7 +49,7 @@ class _ChalloryAppState extends ConsumerState<ChalloryApp> {
   ///  - N-04 분석 완료 → P7(그 끼니) · N-05 검토 안내 → P10(검토 카드·소명) · N-06 판정 결과 → P10 장부(판정 배너·정정 이력)
   void _onPush(PushEvent e) {
     final router = ref.read(routerProvider);
-    if ((e is DailyResult || (e is Reminder && (e.isSync || e.slot == null))) && e.opened) {
+    if ((e is DailyResult || (e is Reminder && (e.isSync || _confirmTarget(e) == null))) && e.opened) {
       router.go(R.home);
       return;
     }
@@ -57,14 +57,9 @@ class _ChalloryAppState extends ConsumerState<ChalloryApp> {
       DailyResult(:final localDate, :final message) => (_ledgerDay(localDate), message, '장부 보기', 6),
       Reminder(isSync: true, synced: true) => (R.activity, '오늘 걸음을 동기화했어요', '활동 보기', 4),
       Reminder(isSync: true, :final message) => (R.activity, message, '활동 보기', 6),
-      // 확정 대기 알림은 그 슬롯에서 가장 이른 대기 끼니를, 분석 완료 알림은 그 끼니를 연다
-      Reminder(:final slot, :final message) => (
-          slot == null ? R.home : R.meal(slot, meal: ref.read(mealsProvider.notifier).earliestUnconfirmedIn(slot)?.key),
-          message,
-          '확정하기',
-          6
-        ),
-      DraftReady(:final slot, :final mealId) => (R.meal(slot, meal: mealId), '${slotLabel[slot]} 분석이 끝났어요', '확인하기', 4),
+      // 확정 대기 알림은 그 슬롯에서 가장 이른 대기 끼니를(없거나 지난 날 알림이면 홈), 분석 완료 알림은 그 끼니를(지난 날이면 그 날짜로) 연다
+      Reminder(:final message) => (_confirmTarget(e) ?? R.home, message, '확정하기', 6),
+      DraftReady(:final slot, :final mealId, :final date) => (R.meal(slot, meal: mealId, date: date), '${slotLabel[slot]} 분석이 끝났어요', '확인하기', 4),
       ReviewNotice(:final message) => (R.ledger, message, '설명 남기기', 8),
       VerdictReady(:final message) => (R.ledger, message, '장부 보기', 8),
     };
@@ -81,6 +76,16 @@ class _ChalloryAppState extends ConsumerState<ChalloryApp> {
       persist: false,
       action: SnackBarAction(label: label, onPressed: () => router.push(route)),
     ));
+  }
+
+  /// N-02 확정 대기 알림이 열 P7: 오늘 알림이고 그 슬롯에 확정을 기다리는 끼니가 있을 때만. 아니면 null(홈).
+  /// 지난 날 알림을 오늘 슬롯으로 열면 오늘 그 끼니에 새 기록이 생긴다.
+  String? _confirmTarget(Reminder e) {
+    final slot = e.slot;
+    if (slot == null || e.isSync) return null;
+    if (e.localDate != null && e.localDate != todayKst()) return null;
+    final key = ref.read(mealsProvider.notifier).earliestUnconfirmedIn(slot)?.key;
+    return key == null ? null : R.meal(slot, meal: key);
   }
 
   /// 그날 장부(P10 ?day=n, 챌린지 시작일이 1일째). 날짜를 모르면 최신 확정일.

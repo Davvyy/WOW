@@ -39,6 +39,9 @@ class R {
   static const rank = '/rank';
   static const activity = '/activity';
   static const rules = '/rules';
+
+  /// 참가 전 규칙 미리 보기(P1·순위 모집 중). 셸 게이트 밖에서 기본 규칙으로 P11 을 그린다.
+  static const rulesPreview = '/rules-preview';
   static const camera = '/p6';
   static const ledger = '/p10';
   static const settings = '/p12';
@@ -57,7 +60,7 @@ final _rootKey = GlobalKey<NavigatorState>(debugLabel: 'root');
 GlobalKey<NavigatorState> get rootNavigatorKey => _rootKey;
 
 /// 로그인 전에도 열 수 있는 화면(초대코드·규칙 미리 보기·검수 목록)
-const _publicPaths = {R.p1, R.rules, R.debug};
+const _publicPaths = {R.p1, R.rules, R.rulesPreview, R.debug};
 
 /// [auth] 가 있으면 로그인 가드: 로그인 전에는 P1 으로, 로그아웃되면 P1 으로 돌려보낸다.
 /// 모의 모드(서버 없음)는 가드 없이 모든 화면을 연다(검수·테스트용).
@@ -105,6 +108,7 @@ GoRouter buildRouter({String initialLocation = R.p1, AuthService? auth}) {
         parentNavigatorKey: _rootKey,
         builder: (_, s) => LedgerScreen(variant: s.uri.queryParameters['v'], day: int.tryParse(s.uri.queryParameters['day'] ?? '')),
       ),
+      GoRoute(path: R.rulesPreview, parentNavigatorKey: _rootKey, builder: (_, _) => const RulesScreen(preview: true)),
       GoRoute(path: R.settings, parentNavigatorKey: _rootKey, builder: (_, s) => SettingsScreen(variant: s.uri.queryParameters['v'])),
       if (kDebugMode || const bool.fromEnvironment('SCREEN_LIST')) GoRoute(path: R.debug, parentNavigatorKey: _rootKey, builder: (_, _) => const DebugScreenList()),
       StatefulShellRoute.indexedStack(

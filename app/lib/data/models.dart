@@ -537,6 +537,31 @@ const reasonText = {
   'skip_abuse': "'건너뜀'이 한도를 넘었어요",
 };
 
+/// 정정 칩의 짧은 사유(reviews.type). 무효 처리된 끼니가 없을 때 쓴다
+const _revisionShort = {
+  'steps_spike': '걸음 확인',
+  'source_unknown': '운동 기록 확인',
+  'dup_photo': '사진 확인',
+  'downward_edit': '섭취 확인',
+  'skip_abuse': '건너뜀 확인',
+};
+
+/// 판정 정정 표시(P5 칩·안내). 그날 무효 처리된 끼니([voided])가 있으면 그 끼니 이름으로, 없으면 사유로 쓴다.
+/// 사유와 무관하게 '저녁 무효'라고 쓰지 않는다(걸음 급증·하향 수정 정정 등).
+({List<MealSlot> voided, String chip}) revisionLabel(LedgerRow row) {
+  final voided = [for (final m in row.meals) if (m.status == MealStatus.voided) m.slot];
+  final what = voided.isNotEmpty ? '${voided.map((s) => slotLabel[s]).join('·')} 무효' : (_revisionShort[row.revisionReason] ?? '판정');
+  return (voided: voided, chip: '정정됨 · $what');
+}
+
+/// 내가 순위에 없을 때(순위 0) 이유 표시(06 §6 상태 용어). 운영자 조치(경고 3회)는 '순위 제외',
+/// 본인 조건(만 19세 미만·BMI 18.5 미만, rank_eligible = false)은 '기록 모드'. 둘 다 아니면 일반 문구.
+String rankOutLabel({required bool rankEligible, required int warningCount}) {
+  if (warningCount >= 3) return '순위 제외';
+  if (!rankEligible) return '기록 모드';
+  return '순위에는 들어가지 않아요';
+}
+
 /// 사유를 모르거나 검토 목록을 아직 못 받았을 때 홈·활동 배너 문장
 const reviewReasonFallback = '기록을 확인하고 있어요';
 

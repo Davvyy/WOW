@@ -55,7 +55,7 @@ class _ConsentScreenState extends ConsumerState<ConsentScreen> {
                 ]),
               ),
             ),
-            Padding(padding: const EdgeInsets.only(top: 10), child: Icon(Icons.expand_more_rounded, color: c.fg2)),
+            // 펼침 아이콘은 두지 않는다: 펼쳐 볼 약관 전문이 아직 없다(게시 주소가 정해지면 연결, D76)
           ]),
         );
 
@@ -87,7 +87,7 @@ class _ConsentScreenState extends ConsumerState<ConsentScreen> {
           ),
           title: '건강 정보 수집·이용',
           optional: '(필수)',
-          sub: '앞 화면에서 동의했어요 ✓ · 철회는 설정에서',
+          sub: '앞 화면에서 동의했어요 ✓ · 철회는 설정 → 동의·데이터에서(계정 삭제로 처리돼요)',
         ),
         card(
           lead: ChCheck(value: _terms, onChanged: (v) => setState(() => _terms = v), label: '이용약관 (필수)'),
@@ -104,7 +104,7 @@ class _ConsentScreenState extends ConsumerState<ConsentScreen> {
         ),
         ChCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: spaced(const [
-            InlineNote(Icons.schedule_rounded, '사진은 챌린지 종료 7일 후 삭제돼요.'),
+            InlineNote(Icons.schedule_rounded, '사진 원본은 챌린지가 끝나 보관되면 바로, 늦어도 종료일 30일 뒤에 삭제돼요.'),
             InlineNote(Icons.info_rounded, '모든 칼로리는 추정치이며 의료 조언이 아니에요.'),
             InlineNote(Icons.visibility_off_rounded, '사진과 건강 기록은 다른 참가자에게 보이지 않아요. 순위에는 닉네임과 점수만 보여요.'),
           ], gap: 6)),

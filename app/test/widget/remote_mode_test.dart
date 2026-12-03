@@ -19,8 +19,9 @@ import 'package:flutter_test/flutter_test.dart';
 final _f = jsonDecode(File('test/fixtures/server_ledger.json').readAsStringSync()) as Map<String, dynamic>;
 
 class _RemoteFake extends MockChalloryApi {
-  _RemoteFake({this.noSession = false, this.status, this.underReview = false});
+  _RemoteFake({this.noSession = false, this.status, this.underReview = false, this.warnings});
   final bool noSession;
+  final int? warnings;
   final String? status;
   final bool underReview;
   final reported = <String?>[];
@@ -40,7 +41,8 @@ class _RemoteFake extends MockChalloryApi {
       ? null
       : sessionFromSummary(
           Map<String, dynamic>.from(_f['summary'] as Map)
-            ..['challenge'] = {...(_f['summary'] as Map)['challenge'] as Map, if (status != null) 'status': status},
+            ..['challenge'] = {...(_f['summary'] as Map)['challenge'] as Map, if (status != null) 'status': status}
+            ..['participant'] = {...(_f['summary'] as Map)['participant'] as Map, if (warnings != null) 'warning_count': warnings},
           today: DateTime(2026, 10, 13));
 
   @override
@@ -213,7 +215,7 @@ void main() {
   testWidgets('P10 검토 카드: 서버 사유·기한 → 소명 보내기', (tester) async {
     final api = _RemoteFake()
       ..reviews.add(MyReview(id: 'rv1', type: 'dup_photo', status: 'open', reasonTemplate: 'dup_photo', localDate: DateTime(2026, 10, 12),
-          slaDueAt: DateTime.utc(2026, 10, 16, 0)));
+          slaDueAt: DateTime.utc(2099, 10, 16, 0))); // 아직 기한 전
     await _pump(tester, R.ledger, api);
     expect(find.textContaining('같은 사진이 두 번 이상 사용됐어요 · 검토 중'), findsOneWidget);
     expect(find.textContaining('10.16 09:00까지'), findsOneWidget);
@@ -223,6 +225,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.appeals['rv1'], '10.10 저녁과 같은 접시를 다시 찍었어요.');
     expect(find.textContaining('설명을 보냈어요.'), findsOneWidget);
+  });
+
+  testWidgets('M10 P10 소명 기한이 지나면 입력 폼 대신 기간 만료 안내', (tester) async {
+    final api = _RemoteFake()
+      ..reviews.add(MyReview(id: 'rv9', type: 'dup_photo', status: 'open', reasonTemplate: 'dup_photo', localDate: DateTime(2026, 10, 12),
+          slaDueAt: DateTime.utc(2020, 1, 1)));
+    await _pump(tester, R.ledger, api);
+    expect(find.text('설명 보내기'), findsNothing);
+    expect(find.textContaining('설명 기간이 지났어요'), findsOneWidget);
+  });
+
+  testWidgets('M10 P10 서버 경고 수로 "경고 n/3" 칩', (tester) async {
+    await _pump(tester, R.ledger, _RemoteFake(warnings: 1));
+    expect(find.text('경고 1/3'), findsOneWidget);
   });
 
   testWidgets('P10 미확인 출처 검토: 출처 이름 · 시각 범위 · 걸음', (tester) async {
@@ -249,6 +265,21 @@ void main() {
           message: '같은 사진이 두 번 이상 사용됐어요. 대체값 743으로 다시 계산했어요. 10.12 41.2→12.7점 · 누적 −28.5'));
     await _pump(tester, R.ledger, api);
     expect(find.text('같은 사진이 두 번 이상 사용됐어요. 대체값 743으로 다시 계산했어요. 10.12 41.2→12.7점 · 누적 −28.5'), findsOneWidget);
+  });
+
+  testWidgets('M11 종료(archived)된 챌린지: 이의 폼 없이 열람 전용', (tester) async {
+    await _pump(tester, R.ledger, _RemoteFake(status: 'archived'));
+    expect(find.text('최종 결과에 이의 남기기'), findsNothing);
+  });
+
+  testWidgets('M11 종료(archived)된 챌린지 홈·순위: "열람만 가능해요", 이의 기간 표시 없음', (tester) async {
+    await _pump(tester, R.home, _RemoteFake(status: 'archived'));
+    expect(find.textContaining('열람만 가능해요'), findsWidgets);
+    expect(find.textContaining('이의 기간'), findsNothing);
+    await tester.tap(find.text('순위'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('열람만 가능해요'), findsWidgets);
+    expect(find.textContaining('이의 기간'), findsNothing);
   });
 
   testWidgets('P10 결과 이의: 발표 후 1회', (tester) async {

@@ -11,6 +11,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// 이번 주 건너뜀 3회를 모두 쓴 상태
+class _NoSkipsUsed extends SkipsNotifier {
+  @override
+  int build() => 0;
+}
+
 class _AllSkipsUsed extends SkipsNotifier {
   @override
   int build() => 3;
@@ -95,6 +100,36 @@ void main() {
       expect(_skipButton(), findsOneWidget);
       expect(find.textContaining('이번 주 건너뜀 3회를 모두 썼어요'), findsOneWidget);
     });
+  });
+
+  testWidgets('M12 하루 한도(D84)에 닿으면 "오늘 건너뜀 2회를 모두 썼어요"(이번 주 문구 아님)', (tester) async {
+    tester.view.physicalSize = const Size(420, 2600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final lunch = _appleLunch(status: MealStatus.draft);
+    final router = buildRouter(initialLocation: R.meal(MealSlot.lunch, meal: lunch.key));
+    addTearDown(router.dispose);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        // 오늘 아침·저녁을 건너뜀(하루 2회), 이번 주 그 전에는 0회
+        mealsProvider.overrideWith(() => MealsNotifier([
+              const MealRecord(slot: MealSlot.breakfast, status: MealStatus.skipped, localKey: 'sb'),
+              const MealRecord(slot: MealSlot.dinner, status: MealStatus.skipped, localKey: 'sd'),
+              lunch,
+            ])),
+        skipsUsedProvider.overrideWith(_NoSkipsUsed.new),
+      ],
+      child: MaterialApp.router(theme: buildTheme(Brightness.light), routerConfig: router),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('오늘 건너뜀 2회를 모두 썼어요'), findsOneWidget);
+    expect(find.textContaining('이번 주 건너뜀'), findsNothing);
+  });
+
+  testWidgets('M13 늦게 올라간 사진(lateUpload)은 P7 에 "지연 업로드" 표시', (tester) async {
+    await _open(tester, MealRecord(slot: MealSlot.lunch, status: MealStatus.draft, aiKcal: 113, title: '사과', time: '11:36',
+        serverId: 'm-late', items: const [_apple], lateUpload: true));
+    expect(find.textContaining('지연 업로드'), findsOneWidget);
   });
 
   testWidgets('A4 요약: 0개인 부분은 뺀다', (tester) async {

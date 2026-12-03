@@ -13,7 +13,7 @@ import 'package:challory/state/session.dart' show curChallenge;
 import 'package:challory/ui/screens/p10_ledger.dart' show LedgerScreen;
 import 'package:challory/ui/screens/p5_home.dart' show HomeScreen;
 import 'package:challory/ui/screens/p7_meal_edit.dart' show MealEditScreen;
-import 'package:challory/services/api/challory_api.dart' show ApiException;
+import 'package:challory/services/api/challory_api.dart' show ApiException, ServerMeal;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -34,13 +34,23 @@ class _OneDayHealth implements HealthSource {
   @override
   Future<List<HealthDay>> fetchDays({DateTime? now}) async {
     fetches++;
-    return [HealthDay(localDate: '2026-10-13', stepsTotal: 8120)];
+    return [HealthDay(localDate: todayKst(), stepsTotal: 8120)];
   }
 }
 
 PushMessage n02sync() => const PushMessage(data: {'type': 'N-02', 'id': 'n5', 'local_date': '2026-10-13', 'kind': 'sync'}, body: '앱을 열면 걸음이 동기화돼요');
-PushMessage n02confirm() => const PushMessage(
-    data: {'type': 'N-02', 'id': 'n6', 'local_date': '2026-10-13', 'kind': 'confirm', 'slot': 'lunch', 'pending': '2'}, body: '점심 외 1끼 사진이 확정을 기다려요');
+PushMessage n02confirm([String? date]) => PushMessage(
+    data: {'type': 'N-02', 'id': 'n6', 'local_date': date ?? todayKst(), 'kind': 'confirm', 'slot': 'lunch', 'pending': '2'}, body: '점심 외 1끼 사진이 확정을 기다려요');
+
+String _yesterdayKst() => kstWindowDates(DateTime.now())[1];
+
+/// 지난 날 끼니(오늘 목록에 없음)를 돌려주는 서버
+class _PastMealApi extends MockChalloryApi {
+  _PastMealApi() : super(analysisDelay: Duration.zero);
+  @override
+  Future<ServerMeal?> fetchMeal(String mealId) async =>
+      mealId == 'meal-old' ? ServerMeal(id: mealId, status: MealStatus.draft, version: 2, slot: MealSlot.dinner, localDate: _yesterdayKst()) : null;
+}
 
 PushMessage n04(String mealId, [MealSlot slot = MealSlot.lunch]) =>
     PushMessage(data: {'type': 'N-04', 'id': 'n1', 'meal_id': mealId, 'slot': slot.name}, title: '분석 완료', body: '점심 분석이 끝났어요');
@@ -317,12 +327,47 @@ void main() {
   });
 
   testWidgets('앱 셸: N-02 확정 대기 알림을 눌러 들어오면 P7(그 끼니)', (tester) async {
+    c.read(mealsProvider.notifier).reset([const MealRecord(slot: MealSlot.lunch, status: MealStatus.draft, localKey: 'l1', serverId: 'l1')]);
     await tester.pumpWidget(UncontrolledProviderScope(container: c, child: const ChalloryApp()));
     await tester.pumpAndSettle();
     await tester.runAsync(() => c.read(pushControllerProvider).handle(n02confirm(), opened: true));
     await tester.pumpAndSettle();
     expect(find.byType(MealEditScreen), findsOneWidget);
     expect(tester.widget<MealEditScreen>(find.byType(MealEditScreen)).slot, MealSlot.lunch);
+  });
+
+  testWidgets('앱 셸: 전날 끼니의 N-02 확정 대기 알림을 다음 날 누르면 오늘 새 기록이 아니라 홈', (tester) async {
+    c.read(mealsProvider.notifier).reset([const MealRecord(slot: MealSlot.lunch, status: MealStatus.draft, localKey: 'l1', serverId: 'l1')]);
+    await tester.pumpWidget(UncontrolledProviderScope(container: c, child: const ChalloryApp()));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => c.read(pushControllerProvider).handle(n02confirm(_yesterdayKst()), opened: true));
+    await tester.pumpAndSettle();
+    expect(find.byType(MealEditScreen), findsNothing);
+    expect(find.byType(HomeScreen), findsOneWidget);
+  });
+
+  testWidgets('앱 셸: 확정을 기다리는 끼니가 없으면 N-02 는 새 기록 화면 대신 홈', (tester) async {
+    await tester.pumpWidget(UncontrolledProviderScope(container: c, child: const ChalloryApp()));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => c.read(pushControllerProvider).handle(n02confirm(), opened: true));
+    await tester.pumpAndSettle();
+    expect(find.byType(MealEditScreen), findsNothing);
+  });
+
+  test('N-04: 오늘 목록에 없는 지난 날 끼니면 그 날짜로 연다', () async {
+    final c2 = ProviderContainer(overrides: [
+      apiProvider.overrideWithValue(_PastMealApi()),
+      pushServiceProvider.overrideWithValue(MockPushService(answer: PushPermission.granted)),
+      deviceIdStoreProvider.overrideWithValue(MemoryDeviceIdStore()),
+    ]);
+    addTearDown(c2.dispose);
+    final ctl = c2.read(pushControllerProvider);
+    final ev = ctl.events.first;
+    await ctl.handle(n04('meal-old'), opened: true);
+    final d = await ev as DraftReady;
+    expect(d.mealId, 'meal-old');
+    expect(d.date, _yesterdayKst());
+    expect(d.slot, MealSlot.dinner);
   });
 
   testWidgets('앱 셸: 화면에 떠 있을 때 N-02 동기화(모의 원천이라 못 올림) → 문장 + "활동 보기"', (tester) async {

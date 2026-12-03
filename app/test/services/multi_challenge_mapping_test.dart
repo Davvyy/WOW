@@ -32,6 +32,12 @@ void main() {
     expect(s.stats!.score, isNull);
   });
 
+  test('세션: 경고 수(participant.warning_count)', () {
+    expect(sessionFromSummary(summary()).warningCount, 0);
+    final j = summary();
+    expect(sessionFromSummary({...j, 'participant': {...j['participant'] as Map, 'warning_count': 2}}).warningCount, 2);
+  });
+
   test('세션: 이번 주 건너뜀 사용 수(서버 계산), 이전 서버는 null', () {
     expect(sessionFromSummary({...summary(), 'skips_used_this_week': 2}).skipsUsedThisWeek, 2);
     expect(sessionFromSummary(summary()).skipsUsedThisWeek, isNull);

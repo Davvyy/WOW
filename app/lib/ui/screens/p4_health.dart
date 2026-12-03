@@ -11,7 +11,7 @@ import '../../state/app_state.dart';
 import '../widgets/common.dart';
 import '../../state/session.dart';
 
-enum _P4State { idle, ok, zero, denied, unsupported }
+enum _P4State { idle, ok, zero, denied, unsupported, error }
 
 /// P4 건강 데이터 연결. 교육 카드(읽는 항목 5개) → 권한 요청 → "오늘 N걸음을 읽었어요" 검증.
 /// 쓰기 권한은 요청하지 않는다. `?state=ok|zero|denied|unsupported` 로 상태 변형을 바로 볼 수 있다(검수용).
@@ -43,7 +43,8 @@ class _HealthConnectScreenState extends ConsumerState<HealthConnectScreen> {
         return;
       }
       if (avail == HealthAvailability.unsupported) {
-        if (mounted) setState(() => _state = _P4State.unsupported);
+        // 설치로 해결되지 않는다(건강 데이터를 읽을 수 없는 기기): 설치 안내 대신 오류 안내
+        if (mounted) setState(() => _state = _P4State.error);
         return;
       }
       final res = await src.requestPermissions();
@@ -63,7 +64,8 @@ class _HealthConnectScreenState extends ConsumerState<HealthConnectScreen> {
         _state = today > 0 ? _P4State.ok : _P4State.zero;
       });
     } catch (_) {
-      if (mounted) setState(() => _state = _P4State.unsupported);
+      // 읽기 오류는 미설치가 아니다(iPhone 에도 'Health Connect 설치'가 뜨던 문제)
+      if (mounted) setState(() => _state = _P4State.error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -109,12 +111,11 @@ class _HealthConnectScreenState extends ConsumerState<HealthConnectScreen> {
                 // 갤럭시 전용 안내는 삼성헬스 출처일 때만(D77)
                 Txt.cap(
                     samsung
-                        ? '삼성헬스 → 설정 → Health Connect → 데이터 동기화를 켜 주세요. 켠 뒤 이 화면을 당겨서 새로고침하면 바로 반영돼요.'
+                        ? '삼성헬스 → 설정 → Health Connect → 데이터 동기화를 켜 주세요. 켠 뒤 아래 "${widget.inApp ? '권한 다시 확인' : '$platform 연결'}"을 누르면 바로 반영돼요.'
                         : ios
                         ? '설정 → 건강 → 데이터 접근 및 기기 → 챌로리에서 걸음 읽기를 켜 주세요. iPhone·Apple Watch 가 건강 앱에 기록한 걸음을 읽어요.'
                         : '걸음을 기록하는 앱(휴대폰 기본 걸음·워치 앱 등)에서 Health Connect 로 보내기를 켜고, Health Connect 권한에서 챌로리 "걸음"을 허용해 주세요.',
                     color: c.warn),
-                if (samsung) ChButton('삼성헬스 열기', small: true, kind: BtnKind.quiet, onPressed: () => showToast(context, '삼성헬스 앱을 열어 동기화를 켜 주세요')),
               ], gap: 8)),
             ),
           _P4State.denied => ChCard(
@@ -123,7 +124,12 @@ class _HealthConnectScreenState extends ConsumerState<HealthConnectScreen> {
                 Txt.cap(ios
                     ? '권한 요청이 두 번 취소되어 앱에서는 다시 물을 수 없어요. 설정 → 건강 → 데이터 접근 및 기기 → 챌로리.'
                     : '권한 요청이 두 번 취소되어 앱에서는 다시 물을 수 없어요. 설정 → 앱 → 챌로리 → Health Connect 권한.'),
-                ChButton('설정 열기', small: true, kind: BtnKind.quiet, onPressed: () => showToast(context, '설정 → 앱 → 챌로리에서 권한을 켜 주세요')),
+              ], gap: 8)),
+            ),
+          _P4State.error => ChCard(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: spaced([
+                Row(children: [Icon(Icons.error_outline_rounded, color: c.fg2), const SizedBox(width: 8), const Expanded(child: Txt('건강 데이터를 읽지 못했어요', weight: FontWeight.w600))]),
+                Txt.cap('잠시 뒤 다시 연결해 주세요. 계속되면 $platform에서 챌로리 권한을 확인해 주세요.'),
               ], gap: 8)),
             ),
           _P4State.unsupported => ChCard(

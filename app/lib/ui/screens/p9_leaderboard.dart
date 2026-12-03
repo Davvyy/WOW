@@ -152,7 +152,9 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
       final fill = mine ? coverageCount(myTodayCells) : r.fill;
       final fillPct = fill * 25;
       final cells = mine ? myTodayCells : [for (var i = 0; i < 4; i++) i < fill];
-      final semantics = '${r.rank == 0 ? '순위 제외' : '${r.rank}위'}${r.tie ? '(공동)' : ''} ${r.name}${mine ? '(나)' : ''} ${r.score == null ? '' : '${fmtK1(r.score!)}점'} 반영률 $fillPct%';
+      // 내 행이 순위 밖이면 이유(기록 모드 · 순위 제외)를 나눠 읽는다(06 §6)
+      final out = mine ? rankOutLabel(rankEligible: currentSession.rankEligible, warningCount: currentSession.warningCount) : '순위 제외';
+      final semantics = '${r.rank == 0 ? out : '${r.rank}위'}${r.tie ? '(공동)' : ''} ${r.name}${mine ? '(나)' : ''} ${r.score == null ? '' : '${fmtK1(r.score!)}점'} 반영률 $fillPct%';
       return Semantics(
         label: semantics,
         button: mine,
@@ -182,6 +184,7 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
                   Row(children: [
                     Flexible(child: Txt('${r.name}${mine ? '(나)' : ''}', weight: FontWeight.w600, maxLines: 1)),
                     if (r.watch) ...[const SizedBox(width: 6), const ChChip('워치', icon: Icons.watch_rounded)],
+                    if (mine && r.rank == 0 && out != '순위에는 들어가지 않아요') ...[const SizedBox(width: 6), ChChip(out, tone: Tone.review)],
                     if (mine && reviewMe && today) ...[const SizedBox(width: 6), const ChChip('검토 중', tone: Tone.review, icon: Icons.policy_rounded)],
                   ]),
                   const SizedBox(height: 2),
@@ -286,13 +289,16 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
         addBox(Align(alignment: Alignment.centerLeft, child: const ChChip('최종 집계 중 · 운영자 확인 후 발표돼요', tone: Tone.review, icon: Icons.hourglass_top_rounded)));
         addBox(centerCard(Icons.hourglass_top_rounded, '최종 집계 중', '${fmtMd(ch.end.add(const Duration(days: 1)))} ${currentSession.finalizeTime} 확정 · 미결 검토가 끝나면 발표돼요. 발표 뒤 7일 동안 이의를 남길 수 있어요.'));
       case ChallengePhase.published:
-        addBox(Align(alignment: Alignment.centerLeft, child: ChChip('최종 결과 · 이의 기간 ~${ch.objectionUntil}', tone: Tone.good, icon: Icons.verified_rounded)));
+        final archived = ref.watch(archivedProvider);
+        addBox(Align(
+            alignment: Alignment.centerLeft,
+            child: ChChip(archived ? '종료된 챌린지 · 열람만 가능해요' : '최종 결과 · 이의 기간 ~${ch.objectionUntil}', tone: Tone.good, icon: Icons.verified_rounded)));
         final fin = watchFinalRows(ref);
         final finMe = myFinalRow(fin);
         addBox(podium(fin.where((r) => !r.aggregating && r.score != null).take(3).toList()));
         if (finMe != null) slivers.add(SliverPersistentHeader(pinned: true, delegate: _PinnedRow(height: pinnedHeight(finMe), color: c.bg, child: rowW(finMe))));
         slivers.add(SliverList(delegate: SliverChildListDelegate([for (final r in fin.skip(3)) if (!r.me) rowW(r)])));
-        addBox(Center(child: Txt.cap('최종 ${ref.read(apiProvider).isRemote ? fin.where((r) => !r.aggregating).length : lb.total - 2}명 · 결과 이의는 점수 장부에서 1회')), bottom: 0);
+        addBox(Center(child: Txt.cap('최종 ${ref.read(apiProvider).isRemote ? fin.where((r) => !r.aggregating).length : lb.total - 2}명${archived ? '' : ' · 결과 이의는 점수 장부에서 1회'}')), bottom: 0);
       case ChallengePhase.active:
         if (!visible) {
           addBox(Align(alignment: Alignment.centerLeft, child: const ChChip('순위 비공개 중 · 내 행만 보여요', icon: Icons.visibility_off_rounded)));
@@ -302,8 +308,8 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
         }
         final ranked = list.where((r) => !r.pending).toList();
         final pending = list.where((r) => r.pending && !r.aggregating && !(r.me && me.pending)).toList();
-        final others = ranked.where((r) => !r.me).toList();
-        final top3 = others.where((r) => !r.aggregating && r.score != null).take(3).toList();
+        // 포디움은 순위 1~3 그대로(나 포함), 목록은 4위부터 — 나를 빼고 셋을 고르면 4위가 포디움과 목록에 두 번 나온다
+        final top3 = ranked.where((r) => !r.aggregating && r.score != null && r.rank >= 1 && r.rank <= 3).take(3).toList();
         final rest = ranked.where((r) => (r.rank > 3 || r.aggregating) && !r.me).toList();
         final st = currentSession.stats;
         final days = st?.days ?? me.days ?? 0;

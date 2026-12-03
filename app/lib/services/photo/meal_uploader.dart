@@ -13,7 +13,7 @@ export 'upload_queue_store.dart' show PendingCapture, PendingStore, MemoryPendin
 /// 네트워크 단절·5xx 는 대기열에 넣고 같은 Idempotency-Key 로 다시 시도한다(재시도는 queued=true → 서버가 촬영 시각 기준 지연 업로드 규칙 적용).
 /// 대기열은 [PendingStore](기본: 앱 전용 폴더 파일)에 저장돼 앱을 다시 켜도 이어서 보낸다.
 class MealUploader {
-  MealUploader(this.api, {this.prepare, PendingStore? store, this.shareStore, DateTime Function()? clock})
+  MealUploader(this.api, {this.prepare, PendingStore? store, this.shareStore, DateTime Function()? clock, this.currentUser})
       : store = store ?? MemoryPendingStore(),
         _clock = clock ?? DateTime.now;
 
@@ -24,13 +24,16 @@ class MealUploader {
   /// 끼니가 만들어지면 공유 카드용으로 사진을 7일 보관한다(없으면 보관 안 함)
   final SharePhotoStore? shareStore;
   final DateTime Function() _clock;
+
+  /// 지금 로그인한 사용자 id(없으면 사용자를 가리지 않음)
+  final String? Function()? currentUser;
   final List<PendingCapture> pending = [];
   bool _restored = false;
 
   /// 재시도 상한(05 §5 지수 백오프 5회 — 이후는 사용자가 새로고침할 때만)
   static const maxAttempts = 5;
 
-  /// 대기열 보관 기간. 사진 원본은 챌린지 종료+7일에 파기되므로 그보다 오래 들고 있지 않는다.
+  /// 대기열 보관 기간(7일). 그보다 오래된 촬영은 이미 확정된 날이라 올려도 기록으로만 남는다.
   static const maxAge = Duration(days: 7);
 
   /// 저장된 대기열을 불러온다(앱 시작 시 1회). 오래된 건은 버린다.
@@ -38,7 +41,7 @@ class MealUploader {
     if (_restored) return List.of(pending);
     _restored = true;
     for (final job in await store.loadAll()) {
-      if (_clock().toUtc().difference(job.queuedAt) > maxAge) {
+      if (_clock().toUtc().difference(job.queuedAt) > maxAge || _otherUser(job)) {
         await store.remove(job);
         continue;
       }
@@ -47,11 +50,35 @@ class MealUploader {
     return List.of(pending);
   }
 
+  /// 다른 사용자가 찍은 사진(로그아웃 뒤 다른 계정으로 로그인)
+  bool _otherUser(PendingCapture job) {
+    final who = currentUser;
+    return who != null && job.userId != null && job.userId != who();
+  }
+
+  /// 로그아웃·계정 삭제: 대기열과 저장 파일을 모두 지운다(다음 사용자 계정으로 올라가지 않게).
+  Future<void> clear() async {
+    final all = {for (final j in pending) j.id: j};
+    try {
+      for (final j in await store.loadAll()) {
+        all[j.id] = j;
+      }
+    } catch (_) {}
+    pending.clear();
+    _restored = true;
+    for (final j in all.values) {
+      try {
+        await store.remove(j);
+      } catch (_) {}
+    }
+  }
+
   /// [prepared] 를 서버에 올려 끼니를 만든다. 재시도할 수 있는 오류면 대기열에 넣고 null.
   /// [id] 는 대기열 작업 id(앱이 그 촬영 끼니를 가리키는 로컬 키, 없으면 업로드 키).
   Future<CreatedMeal?> submit(PreparedPhoto prepared, {String? localTag, String? id}) async {
     await restore();
-    final job = PendingCapture(prepared, uploadKey: newUuidV4(), mealKey: newUuidV4(), localTag: localTag, queuedAt: _clock().toUtc(), id: id);
+    final job = PendingCapture(prepared, uploadKey: newUuidV4(), mealKey: newUuidV4(), localTag: localTag, queuedAt: _clock().toUtc(), id: id,
+        userId: currentUser?.call());
     return _run(job, queued: false);
   }
 
@@ -114,6 +141,10 @@ class MealUploader {
     await restore();
     final done = <(String?, CreatedMeal, String)>[];
     for (final job in List.of(pending)) {
+      if (_otherUser(job)) {
+        await _drop(job);
+        continue;
+      }
       if (!force && job.attempts >= maxAttempts) continue;
       if (!job.queuedKey) {
         job.mealKey = newUuidV4();

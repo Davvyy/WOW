@@ -15,7 +15,10 @@ import '../../state/session.dart';
 /// P11 챌린지 규칙: 규칙 카드 4장 · 상수 블록(EngineRules에서 자동) · 시간 · 판정 · 내 숫자 시뮬레이터.
 /// 시뮬레이터는 [ScoreSimulator] 인터페이스로 계산한다(모의=로컬 엔진, 서버=RPC score_simulate_from_inputs).
 class RulesScreen extends ConsumerStatefulWidget {
-  const RulesScreen({super.key});
+  const RulesScreen({super.key, this.preview = false});
+
+  /// 참가 전 미리 보기(탭 셸 밖, 뒤로 가기). 참가한 챌린지가 없으면 기본 규칙 값으로 그린다.
+  final bool preview;
 
   @override
   ConsumerState<RulesScreen> createState() => _RulesScreenState();
@@ -121,14 +124,32 @@ class _RulesScreenState extends ConsumerState<RulesScreen> {
       body: SafeArea(
         bottom: false,
         child: Column(children: [
-          ChAppBar(title: '규칙', meta: curChallenge.name),
+          widget.preview
+              ? ChAppBar(
+                  title: '규칙 미리 보기',
+                  meta: ref.watch(sessionProvider).value == null ? '기본 규칙 · 챌린지마다 조금 다를 수 있어요' : curChallenge.name,
+                  onBack: () => context.canPop() ? context.pop() : context.go(R.p1))
+              : ChAppBar(title: '규칙', meta: curChallenge.name),
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: spaced([
                 Column(children: [
-                  SizedBox(
-                    height: 188,
+                  // 카드 높이는 가장 긴 카드 내용에 맞춘다(최소 188): 폴드 바깥 화면·큰 글자에서 본문이 잘리지 않게
+                  LayoutBuilder(builder: (context, box) {
+                    final scaler = MediaQuery.textScalerOf(context);
+                    final inner = box.maxWidth * 0.86 - 10 - 36; // 카드 폭 − 오른쪽 간격 − 좌우 안쪽 여백
+                    double hOf(String t, TextStyle st) =>
+                        (TextPainter(text: TextSpan(text: t, style: st), textDirection: TextDirection.ltr, textScaler: scaler)..layout(maxWidth: inner)).height;
+                    var tallest = 0.0;
+                    for (final (no, title, body, tag, _) in cards) {
+                      tallest = max(
+                          tallest,
+                          hOf(no, T.num(Colors.white, size: 24, w: FontWeight.w700)) + 4 + hOf(title, T.body(c, size: 17, w: FontWeight.w700)) + 6 +
+                              hOf(body, T.body(c, size: 14).copyWith(height: 1.5)) + hOf(tag, T.body(c, size: 11, w: FontWeight.w600)));
+                    }
+                    return SizedBox(
+                    height: max(188.0, tallest + 32 + 4),
                     child: PageView.builder(
                       controller: _pager,
                       padEnds: false,
@@ -157,14 +178,15 @@ class _RulesScreenState extends ConsumerState<RulesScreen> {
                         );
                       },
                     ),
-                  ),
+                  );
+                  }),
                   const SizedBox(height: 8),
                   Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                     IconButton(
                       onPressed: _page > 0 ? () => _pager.previousPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut) : null,
                       tooltip: '이전 규칙',
                       icon: const Icon(Icons.chevron_left_rounded),
-                      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                     ),
                     for (var i = 0; i < cards.length; i++)
                       Container(width: 6, height: 6, margin: const EdgeInsets.symmetric(horizontal: 3), decoration: BoxDecoration(color: i == _page ? c.brand : c.borderStrong, shape: BoxShape.circle)),
@@ -172,7 +194,7 @@ class _RulesScreenState extends ConsumerState<RulesScreen> {
                       onPressed: _page < cards.length - 1 ? () => _pager.nextPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut) : null,
                       tooltip: '다음 규칙',
                       icon: const Icon(Icons.chevron_right_rounded),
-                      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                     ),
                   ]),
                 ]),
@@ -216,7 +238,8 @@ class _RulesScreenState extends ConsumerState<RulesScreen> {
                 ChCard(
                   color: c.brandSoft,
                   child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: spaced([
-                    Row(children: [const Txt.title('내 숫자 시뮬레이터 '), Txt.cap('BMR ${fmtInt(s.bmr)} 기준', color: c.brand)]),
+                    // 좁은 폭(폴드 바깥 화면)·큰 글자에서는 다음 줄로
+                    Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [const Txt.title('내 숫자 시뮬레이터 '), Txt.cap('BMR ${fmtInt(s.bmr)} 기준', color: c.brand)]),
                     Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Expanded(child: ChInput(label: '걸음', controller: _steps, maxLength: 6, inputFormatters: [FilteringTextInputFormatter.digitsOnly], onChanged: (_) => _onInput())),
                       const SizedBox(width: 8),

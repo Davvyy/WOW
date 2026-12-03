@@ -8,10 +8,16 @@ import 'package:health/health.dart';
 /// Health Connect 를 흉내 낸다. 집계(includeManualEntry: true)는 중복 제거된 값([aggregate]),
 /// 수동 제외 경로는 플러그인처럼 원본 기록을 그대로 더한 값([rawExcludingManual])을 돌려준다.
 class _FakeHealth implements Health {
-  _FakeHealth({required this.aggregate, required this.records});
+  _FakeHealth({required this.aggregate, required this.records, this.nullDays = const {}, this.permitted = true});
 
   final int aggregate;
   final List<HealthDataPoint> records;
+
+  /// 집계가 null 로 돌아오는(플러그인이 예외를 삼킨) 날의 KST 시작 시각(UTC)
+  final Set<DateTime> nullDays;
+
+  /// hasPermissions 결과(null = iOS 처럼 모름)
+  final bool? permitted;
 
   /// 권한 요청·확인과 기록 읽기에 들어온 항목 전부
   final requested = <HealthDataType>[];
@@ -26,7 +32,7 @@ class _FakeHealth implements Health {
   @override
   Future<bool?> hasPermissions(List<HealthDataType> types, {List<HealthDataAccess>? permissions}) async {
     requested.addAll(types);
-    return true;
+    return permitted;
   }
 
   int get rawExcludingManual => records
@@ -37,8 +43,10 @@ class _FakeHealth implements Health {
   Future<void> configure() async {}
 
   @override
-  Future<int?> getTotalStepsInInterval(DateTime startTime, DateTime endTime, {bool includeManualEntry = true}) async =>
-      includeManualEntry ? aggregate : rawExcludingManual;
+  Future<int?> getTotalStepsInInterval(DateTime startTime, DateTime endTime, {bool includeManualEntry = true}) async {
+    if (nullDays.any((d) => !startTime.isBefore(d) && startTime.isBefore(d.add(const Duration(days: 1))))) return null;
+    return includeManualEntry ? aggregate : rawExcludingManual;
+  }
 
   @override
   Future<List<HealthDataPoint>> getHealthDataFromTypes({
@@ -176,6 +184,30 @@ void main() {
       expect(json[shealth]!['steps'], 2000);
       expect(json[shealth]!['first_at'], '2026-10-03T11:00:00+09:00');
       expect(json[shealth]!['last_at'], '2026-10-03T11:30:00+09:00');
+    });
+  });
+
+  group('읽기 실패(null)를 0보로 올리지 않는다', () {
+    // 10.03 KST 자정 = 10.02 15:00 UTC
+    final oct3 = DateTime.utc(2026, 10, 2, 15), oct2 = DateTime.utc(2026, 10, 1, 15), oct1 = DateTime.utc(2026, 9, 30, 15);
+    for (final android in [true, false]) {
+      final label = android ? 'Android' : 'iOS';
+      test('$label: 집계가 null 인 날은 빼고 나머지 날만 돌려준다', () async {
+        final health = _FakeHealth(aggregate: 500, records: const [], nullDays: {oct3}, permitted: android ? true : null);
+        final days = await HealthPackageSource(health: health, isAndroid: android).fetchDays(now: now);
+        expect(days.map((d) => d.localDate), ['2026-10-02', '2026-10-01']);
+      });
+
+      test('$label: 3일 모두 null 이면 빈 목록(못 읽음)', () async {
+        final health = _FakeHealth(aggregate: 500, records: const [], nullDays: {oct3, oct2, oct1}, permitted: android ? true : null);
+        expect(await HealthPackageSource(health: health, isAndroid: android).fetchDays(now: now), isEmpty);
+      });
+    }
+
+    test('Android: 읽기 권한이 없으면 읽지 않고 빈 목록', () async {
+      final health = _FakeHealth(aggregate: 500, records: const [], permitted: false);
+      expect(await HealthPackageSource(health: health, isAndroid: true).fetchDays(now: now), isEmpty);
+      expect(health.read, isEmpty);
     });
   });
 

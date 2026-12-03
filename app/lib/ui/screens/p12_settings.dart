@@ -102,8 +102,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   /// 로그아웃: 이 기기의 알림 등록을 지우고(다른 계정 알림이 오지 않게) 로그인을 끝낸다.
   Future<void> _logout() async {
     await ref.read(pushControllerProvider).stop();
-    await ref.read(sharePhotoStoreProvider).clear(); // 공유용 사진도 이 기기에서 지움
-    ref.read(serverPhotoCacheProvider).clear(); // 받아 둔 서버 사진(메모리)도
+    // 업로드 대기 사진·공유용 사진·서버 사진 캐시·오늘 끼니를 이 기기에서 지움(다음 사용자에게 넘어가지 않게)
+    await ref.read(localUserDataProvider).clear();
     await ref.read(authServiceProvider).signOut();
     if (mounted) context.go(R.p1);
   }
@@ -123,8 +123,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         // 서버: 기록 즉시 삭제 · 일별 점수만 익명 보존 · 로그인 차단(05 API #22)
         await ref.read(apiProvider).deleteAccount('삭제');
         await ref.read(pushControllerProvider).stop(); // 기기 행은 서버가 지움, 저장해 둔 id 만 정리
-        await ref.read(sharePhotoStoreProvider).clear();
-        ref.read(serverPhotoCacheProvider).clear();
+        await ref.read(localUserDataProvider).clear();
         if (!mounted) return;
         showToast(context, '계정을 삭제했어요');
         context.go(R.p1);
@@ -238,7 +237,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             const SectionTitle('동의·데이터'),
             li(Icons.smart_toy_rounded, aiConsent ? 'AI 사진 분석 동의 철회' : 'AI 사진 분석 동의 철회됨', sub: aiConsent ? '철회하면 촬영 후 검색으로 확정해요' : '촬영 후 검색으로 확정해요 · 다시 동의하려면 눌러 주세요', onTap: () => _toggleAiConsent(aiConsent)),
-            li(Icons.schedule_rounded, '사진 보관', sub: '챌린지 종료 7일 후 삭제 · 해시·확정값만 보존'),
+            // 건강 정보는 필수 동의라 따로 철회하는 서버 기능이 없다: 철회 = 계정 삭제. 걸음 읽기만 끄는 길도 알린다
+            li(Icons.health_and_safety_rounded, '건강 정보 동의 철회',
+                sub: '필수 동의라 철회하면 계정이 삭제돼요 · 걸음 읽기만 끄려면 ${ref.read(healthSourceProvider).platformLabel}에서 권한을 꺼 주세요',
+                onTap: _openDelete),
+            // D56: 보관(archived)·취소 즉시, 아니면 종료일+30일
+            li(Icons.schedule_rounded, '사진 보관', sub: '챌린지가 끝나 보관되면 바로, 늦어도 종료 30일 뒤 삭제 · 해시·확정값만 보존'),
             // 개인정보 처리방침 · 이용약관: 게시 주소가 정해지면 다시 연결한다(#24)
           ]),
         ),

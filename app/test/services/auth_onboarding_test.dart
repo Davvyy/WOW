@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:challory/core/engine/engine.dart';
 import 'package:challory/router.dart';
+import 'package:challory/services/api/challory_api.dart';
 import 'package:challory/services/api/mock_api.dart';
 import 'package:challory/services/auth/auth_service.dart';
 import 'package:challory/state/app_state.dart';
@@ -10,6 +11,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 
 void main() {
   test('nonce: 제공자에는 SHA-256, Supabase 에는 원본', () {
@@ -153,4 +155,44 @@ void main() {
     await tester.pumpAndSettle();
     expect(router.state.uri.path, R.home);
   });
+
+  group('참가 확인(hasParticipation)이 실패하면 "참가 없음"으로 보지 않는다', () {
+    Future<GoRouter> pump(WidgetTester tester, {required bool signedIn}) async {
+      tester.view.physicalSize = const Size(420, 2600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final router = buildRouter(initialLocation: R.p1);
+      addTearDown(router.dispose);
+      await tester.pumpWidget(ProviderScope(
+        overrides: [authServiceProvider.overrideWithValue(MockAuthService(signedIn)), apiProvider.overrideWithValue(_OfflineParticipation())],
+        child: MaterialApp.router(theme: buildTheme(Brightness.light), routerConfig: router),
+      ));
+      await tester.pumpAndSettle();
+      return router;
+    }
+
+    testWidgets('재실행(로그인됨): 확인이 실패하면 홈으로 보내 셸의 "다시 불러오기"를 쓰게 한다', (tester) async {
+      final router = await pump(tester, signedIn: true);
+      expect(tester.takeException(), isNull);
+      expect(router.state.uri.path, R.home);
+    });
+
+    testWidgets('로그인 직후: 확인이 실패하면 P2 로 보내지 않고 다시 시도 안내', (tester) async {
+      final router = await pump(tester, signedIn: false);
+      await tester.tap(find.text('이번 달 챌린지 참가하기'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('카카오로 계속하기'));
+      await tester.pumpAndSettle();
+      expect(router.state.uri.path, R.p1);
+      expect(find.textContaining('연결을 확인하고 다시'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+    });
+  });
+}
+
+class _OfflineParticipation extends MockChalloryApi {
+  @override
+  bool get isRemote => true;
+  @override
+  Future<bool> hasParticipation() async => throw const ApiException(0, 'offline');
 }

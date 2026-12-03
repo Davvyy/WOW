@@ -73,9 +73,20 @@ class HealthPackageSource implements HealthSource {
     return granted ? PermissionResult.granted : PermissionResult.denied;
   }
 
+  /// 읽지 못한 날(플러그인이 권한 없음·백그라운드 읽기 거부·한도 초과를 삼키고 null 을 돌려줌)은 빼고 돌려준다.
+  /// 0보로 바꿔 올리면 서버가 확정 전 날짜의 걸음을 0 으로 덮어쓴다. 모두 못 읽으면 빈 목록(못 읽음).
+  /// Android 는 읽기 권한이 없다고 확인되면 읽지 않는다(iOS 는 읽기 권한을 알려 주지 않아 읽어 본다).
   @override
   Future<List<HealthDay>> fetchDays({DateTime? now}) async {
     await _ensureConfigured();
+    if (_isAndroid) {
+      try {
+        if (await _health.hasPermissions(_types, permissions: _access) == false) return const [];
+      } catch (e) {
+        debugPrint('health permission check failed: $e');
+        return const [];
+      }
+    }
     final instant = (now ?? DateTime.now()).toUtc();
     final w = toKstWall(instant);
     final days = <HealthDay>[];
@@ -85,16 +96,20 @@ class HealthPackageSource implements HealthSource {
       final nextMidnight = start.add(const Duration(days: 1));
       // 오늘은 현재 시각까지만 조회(미래 구간 거부)
       final end = nextMidnight.isAfter(instant) ? instant : nextMidnight;
-      days.add(await _fetchDay(kstDateString(day), start, end));
+      final d = await _fetchDay(kstDateString(day), start, end);
+      if (d != null) days.add(d);
     }
     return days;
   }
 
-  Future<HealthDay> _fetchDay(String localDate, DateTime start, DateTime end) async {
+  /// 하루 읽기. 걸음 집계를 못 읽으면(null) null — 그날은 배치에서 뺀다.
+  Future<HealthDay?> _fetchDay(String localDate, DateTime start, DateTime end) async {
     // 1) 걸음: 수동 포함 집계 + 출처·수동 여부 식별용 샘플
-    final recorded = await _health.getTotalStepsInInterval(start, end, includeManualEntry: true) ?? 0;
+    final recorded = await _health.getTotalStepsInInterval(start, end, includeManualEntry: true);
+    if (recorded == null) return null;
     final stepPts = await _safeRead([HealthDataType.STEPS], start, end);
     final verified = await _verifiedSteps(start, end, recorded, stepPts);
+    if (verified == null) return null;
     final manualPart = (recorded - verified).clamp(0, recorded);
 
     // 2) 출처·수동 여부
@@ -131,11 +146,14 @@ class HealthPackageSource implements HealthSource {
       if (v is! WorkoutHealthValue) continue;
       final type = _sessionType(v.workoutActivityType);
       if (type == null) continue;
-      final recordedInRange = await _health.getTotalStepsInInterval(p.dateFrom, p.dateTo, includeManualEntry: true) ?? 0;
+      // 구간 걸음을 못 읽으면 그 세션은 뺀다(0보 세션으로 올리지 않는다)
+      final recordedInRange = await _health.getTotalStepsInInterval(p.dateFrom, p.dateTo, includeManualEntry: true);
+      if (recordedInRange == null) continue;
       final inRange = await _verifiedSteps(p.dateFrom, p.dateTo, recordedInRange, [
         for (final s in stepPts)
           if (s.dateFrom.isBefore(p.dateTo) && s.dateTo.isAfter(p.dateFrom)) s,
       ]);
+      if (inRange == null) continue;
       sessions.add(HealthSession(
         platformUid: '${_isAndroid ? 'hc' : 'hk'}:${p.uuid}',
         type: type,
@@ -171,9 +189,9 @@ class HealthPackageSource implements HealthSource {
 
   /// 수동 제외 걸음. Android(Health Connect)의 수동 제외 경로는 집계가 아니라 원본 기록 합이라
   /// 여러 앱이 같은 걸음을 쓰면 중복으로 센다. 그래서 중복 제거된 집계([recorded])에서 수동 입력 기록만 뺀다.
-  /// iOS 는 HealthKit 통계 쿼리가 수동 제외 집계를 직접 돌려준다.
-  Future<int> _verifiedSteps(DateTime start, DateTime end, int recorded, List<HealthDataPoint> stepPts) async {
-    if (!_isAndroid) return await _health.getTotalStepsInInterval(start, end, includeManualEntry: false) ?? 0;
+  /// iOS 는 HealthKit 통계 쿼리가 수동 제외 집계를 직접 돌려준다(못 읽으면 null).
+  Future<int?> _verifiedSteps(DateTime start, DateTime end, int recorded, List<HealthDataPoint> stepPts) async {
+    if (!_isAndroid) return await _health.getTotalStepsInInterval(start, end, includeManualEntry: false);
     final manual = stepPts
         .where((p) => p.recordingMethod == RecordingMethod.manual)
         .fold<double>(0, (a, p) => a + _num(p.value))

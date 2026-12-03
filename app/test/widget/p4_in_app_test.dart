@@ -6,6 +6,7 @@ import 'package:challory/data/models.dart';
 import 'package:challory/router.dart';
 import 'package:challory/services/api/mock_api.dart';
 import 'package:challory/services/auth/auth_service.dart';
+import 'package:challory/services/health/health_models.dart';
 import 'package:challory/services/health/mock_health_source.dart';
 import 'package:challory/state/app_state.dart';
 import 'package:challory/state/session.dart';
@@ -79,12 +80,12 @@ void main() {
     await pumpApp(tester, location: R.p4Check(ok: false),
         overrides: _remote(act: const TodayActivity(stepsTotal: 0, source: '삼성헬스', syncTime: '08:10')));
     expect(find.textContaining('삼성헬스 → 설정 → Health Connect'), findsWidgets);
-    expect(find.text('삼성헬스 열기'), findsOneWidget);
+    expect(find.text('삼성헬스 열기'), findsNothing, reason: '앱을 여는 기능이 없어 토스트만 띄우던 버튼은 두지 않는다');
   });
 
   testWidgets('걸음 없음 · 이 기기에서 못 읽었지만 서버의 마지막 출처가 삼성헬스: 삼성헬스 안내', (tester) async {
     await pumpApp(tester, location: R.p4Check(ok: false), overrides: _remote(act: const TodayActivity(stepsTotal: 0), serverSource: '삼성헬스'));
-    expect(find.text('삼성헬스 열기'), findsOneWidget);
+    expect(find.text('삼성헬스 열기'), findsNothing, reason: '앱을 여는 기능이 없어 토스트만 띄우던 버튼은 두지 않는다');
   });
 
   testWidgets('iPhone: 갤럭시 가이드·삼성헬스 안내가 없다', (tester) async {
@@ -104,6 +105,49 @@ void main() {
   testWidgets('활동 탭 걸음 0: 출처가 삼성헬스면 삼성헬스 안내', (tester) async {
     await pumpApp(tester, location: R.activity, overrides: _remote(act: const TodayActivity(stepsTotal: 0, source: '삼성헬스', syncTime: '08:10')));
     expect(find.textContaining('삼성헬스 → 설정 → Health Connect'), findsOneWidget);
-    expect(find.text('삼성헬스 열기'), findsOneWidget);
+    expect(find.text('삼성헬스 열기'), findsNothing, reason: '앱을 여는 기능이 없어 토스트만 띄우던 버튼은 두지 않는다');
   });
+
+  testWidgets('M8 권한 거부: 설정을 열지 못하는 "설정 열기" 버튼 없이 경로만 안내', (tester) async {
+    await pumpApp(tester, location: '${R.p4}?state=denied', overrides: _remote());
+    expect(find.text('설정 열기'), findsNothing);
+    expect(find.textContaining('설정 → 앱 → 챌로리'), findsOneWidget);
+  });
+
+  testWidgets('M8 걸음 없음 안내는 P4 에 없는 "당겨서 새로고침"을 말하지 않는다', (tester) async {
+    await pumpApp(tester, location: R.p4Check(ok: false),
+        overrides: _remote(act: const TodayActivity(stepsTotal: 0, source: '삼성헬스', syncTime: '08:10')));
+    expect(find.textContaining('당겨서 새로고침'), findsNothing);
+    expect(find.textContaining('권한 다시 확인'), findsWidgets);
+  });
+
+  testWidgets('M8 iPhone 에서 읽기 오류: "Health Connect 설치" 대신 다시 시도 안내', (tester) async {
+    await pumpApp(tester, location: R.p4, overrides: [
+      apiProvider.overrideWithValue(_Remote()),
+      authServiceProvider.overrideWithValue(MockAuthService(true)),
+      healthSourceProvider.overrideWithValue(const _Throwing()),
+    ]);
+    await tester.tap(find.text('Apple 건강 연결'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('설치가 필요해요'), findsNothing);
+    expect(find.textContaining('Play 스토어'), findsNothing);
+    expect(find.text('건강 데이터를 읽지 못했어요'), findsOneWidget);
+  });
+
+  testWidgets('M9 iPhone 은 수동 걸음이 없어도 Apple 건강 카드 · 개발 용어 없음', (tester) async {
+    await pumpApp(tester, location: R.activity, overrides: _remote(act: const TodayActivity(stepsTotal: 5000, source: 'Apple 건강', syncTime: '08:10'), ios: true));
+    expect(find.text('검증 걸음(순위 반영)'), findsOneWidget);
+    expect(find.textContaining('WasUserEntered'), findsNothing);
+  });
+
+  testWidgets('M9 Android 에서 수동 걸음이 있어도 iPhone 카드가 아니다', (tester) async {
+    await pumpApp(tester, location: R.activity, overrides: _remote(act: const TodayActivity(stepsTotal: 5000, stepsManual: 300, source: '삼성헬스', syncTime: '08:10')));
+    expect(find.text('검증 걸음(순위 반영)'), findsNothing);
+  });
+}
+
+class _Throwing extends MockHealthSource {
+  const _Throwing() : super(ios: true);
+  @override
+  Future<List<HealthDay>> fetchDays({DateTime? now}) async => throw StateError('read');
 }

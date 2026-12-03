@@ -49,4 +49,23 @@ void main() {
     expect(find.text('잠정 순위예요. 매시간 바뀌고 내일 09:00에 확정돼요.'), findsOneWidget);
     expect(find.textContaining('잠정 · 매시간 갱신'), findsNothing);
   });
+
+  testWidgets('M1 내가 2위면 포디움은 1·2·3위(나 포함)이고 4위는 아래 목록에 한 번만', (tester) async {
+    await pumpApp(tester, location: R.rank, overrides: [apiProvider.overrideWithValue(_PodiumApi())]);
+    expect(find.bySemanticsLabel(RegExp(r'^2위 지수 ')), findsOneWidget, reason: '포디움 2위 자리에 나');
+    expect(find.bySemanticsLabel(RegExp(r'^4위 라온')), findsOneWidget, reason: '4위는 포디움에 오르지 않고 목록에만');
+    expect(find.text('라온'), findsOneWidget, reason: '4위는 목록에 한 번');
+  });
+}
+
+class _PodiumApi extends MockChalloryApi {
+  static const _rows = [
+    LeaderRow(rank: 1, name: '하늘', score: 140, participantId: 'p1', fill: 4),
+    LeaderRow(rank: 2, name: '지수', score: 130, me: true, participantId: 'p2', fill: 4),
+    LeaderRow(rank: 3, name: '바다', score: 120, participantId: 'p3', fill: 4),
+    LeaderRow(rank: 4, name: '라온', score: 110, participantId: 'p4', fill: 4),
+    LeaderRow(rank: 5, name: '보라', score: 100, participantId: 'p5', fill: 4),
+  ];
+  @override
+  Future<Leaderboard> fetchLeaderboard() async => const Leaderboard(total: 5, today: _rows, cumulative: _rows);
 }

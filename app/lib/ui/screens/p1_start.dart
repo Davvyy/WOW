@@ -61,10 +61,17 @@ class _StartScreenState extends ConsumerState<StartScreen> {
     _authSub = auth.changes.listen((signedIn) {
       if (signedIn && mounted && _busy) _afterLogin();
     });
-    // 재실행: 이미 로그인 + 참가 중이면 바로 홈
+    // 재실행: 이미 로그인 + 참가 중이면 바로 홈. 확인이 안 되면(연결 불안정) '참가 없음'으로 보지 않고
+    // 홈으로 보낸다 — 셸이 챌린지를 다시 읽고, 못 읽으면 '다시 불러오기', 참가가 없으면 '참가하러 가기'를 띄운다.
     if (auth.isSignedIn && ref.read(apiProvider).isRemote) {
       Future.microtask(() async {
-        if (await ref.read(apiProvider).hasParticipation() && mounted) context.go(R.home);
+        bool go;
+        try {
+          go = await ref.read(apiProvider).hasParticipation();
+        } catch (_) {
+          go = true;
+        }
+        if (go && mounted) context.go(R.home);
       });
     }
   }
@@ -129,10 +136,16 @@ class _StartScreenState extends ConsumerState<StartScreen> {
 
   Future<void> _afterLogin() async {
     final api = ref.read(apiProvider);
-    var participating = false;
+    bool participating;
     try {
       participating = await api.hasParticipation();
-    } catch (_) {}
+    } catch (_) {
+      // 확인이 안 된 것을 '참가 없음'으로 보면 이미 참가한 사용자가 프로필 입력(P2)으로 간다
+      if (!mounted) return;
+      setState(() => _busy = false);
+      showToast(context, '참가 정보를 확인하지 못했어요. 연결을 확인하고 다시 시도해 주세요');
+      return;
+    }
     if (!mounted) return;
     setState(() => _busy = false);
     if (participating) {
@@ -325,7 +338,7 @@ class _StartScreenState extends ConsumerState<StartScreen> {
                       ChChip('${fmtMd(inv.startDate)} ~ ${fmtMd(inv.endDate)} · ${inv.days}일', icon: Icons.calendar_month_rounded),
                       ChChip(inv.capacity == null ? '${inv.joined}명 참가' : '${inv.joined}/${inv.capacity}명 참가', icon: Icons.group_rounded),
                     ]),
-                    ChLink('규칙 미리 보기', onTap: () => context.go(R.rules)),
+                    ChLink('규칙 미리 보기', onTap: () => context.push(R.rulesPreview)),
                   ], gap: 10)),
                 )
               else if (st == _CodeState.checking)

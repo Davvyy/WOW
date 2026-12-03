@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -393,8 +394,12 @@ class _MealEditScreenState extends ConsumerState<MealEditScreen> {
     final live = meals.where((x) => x.matches(_key)).firstOrNull;
     final skipsUsed = ref.watch(skipsUsedProvider);
     final skipsToday = meals.where((m) => m.status == MealStatus.skipped && m.slot != slot).length;
-    final remaining = engine.rules.skipPerWeek - skipsUsed - skipsToday;
-    final skipLimit = remaining <= 0 || skipsToday >= engine.rules.skipPerDay;
+    final weekLeft = engine.rules.skipPerWeek - skipsUsed - skipsToday;
+    final dayLeft = engine.rules.skipPerDay - skipsToday;
+    // 오늘 더 쓸 수 있는 건너뜀: 하루 한도(D84)와 주 한도 중 먼저 걸리는 쪽
+    final remaining = math.min(weekLeft, dayLeft);
+    final skipLimit = remaining <= 0;
+    final dayLimitHit = dayLeft <= 0 && weekLeft > 0;
     // 건너뜀은 끼니를 채운 기록이 없을 때만(비었거나 간식 수준 기록뿐인 슬롯)
     final canSkip = canSkipSlot(meals, slot, snackKcal: engine.rules.snackKcal);
     // 이미 섭취에 반영된 끼니(확정·자동 확정·정정)로 슬롯이 채워졌으면 건너뜀은 뜻이 없다: 버튼·한도 안내를 숨긴다.
@@ -442,7 +447,11 @@ class _MealEditScreenState extends ConsumerState<MealEditScreen> {
             child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
               Flexible(child: _Tag('$label${_origin.time.isEmpty ? '' : ' · ${_origin.time}'}')),
               const SizedBox(width: 8),
-              const Flexible(child: _Tag('인앱 촬영 · 서버 시각', icon: Icons.photo_camera_rounded)),
+              // 연결이 끊겨 늦게 올라간 사진(서버 late_upload): 촬영 시각 기준으로 계산됐음을 알린다(06 지연 업로드 배지)
+              Flexible(
+                  child: (live ?? _origin).lateUpload
+                      ? const _Tag('지연 업로드 · 촬영 시각 기준', icon: Icons.cloud_upload_rounded)
+                      : const _Tag('인앱 촬영 · 서버 시각', icon: Icons.photo_camera_rounded)),
             ]),
           ),
         );
@@ -617,7 +626,7 @@ class _MealEditScreenState extends ConsumerState<MealEditScreen> {
                 ),
               // 건너뜀은 오늘만, 이미 반영된 끼니에는 없다
               if (showSkip && skipLimit && !searchMode)
-                Padding(padding: const EdgeInsets.only(bottom: 8), child: Row(children: [Icon(Icons.info_rounded, size: 14, color: c.warn), const SizedBox(width: 4), Expanded(child: Txt.cap('이번 주 건너뜀 ${engine.rules.skipPerWeek}회를 모두 썼어요. 안 먹은 끼니는 $sub kcal로 계산돼요.', color: c.warn))])),
+                Padding(padding: const EdgeInsets.only(bottom: 8), child: Row(children: [Icon(Icons.info_rounded, size: 14, color: c.warn), const SizedBox(width: 4), Expanded(child: Txt.cap('${dayLimitHit ? '오늘 건너뜀 ${engine.rules.skipPerDay}회' : '이번 주 건너뜀 ${engine.rules.skipPerWeek}회'}를 모두 썼어요. 안 먹은 끼니는 $sub kcal로 계산돼요.', color: c.warn))])),
               Row(children: [
                 if (showSkip) ...[
                   ChButton(skipLimit ? '건너뜀' : '건너뜀 (남은 $remaining회)', kind: BtnKind.quiet, expand: false, onPressed: skipLimit || !canSkip ? null : _skip),

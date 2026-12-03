@@ -6,7 +6,7 @@ import '../api/challory_api.dart';
 
 /// 업로드 대기 1건(사진 + 진행 상태). 같은 Idempotency-Key 로 이어서 보내기 위해 키·발급받은 업로드 URL 까지 저장한다.
 class PendingCapture {
-  PendingCapture(this.photo, {required this.uploadKey, required this.mealKey, this.localTag, DateTime? queuedAt, String? id})
+  PendingCapture(this.photo, {required this.uploadKey, required this.mealKey, this.localTag, DateTime? queuedAt, String? id, this.userId})
       : queuedAt = queuedAt ?? DateTime.now().toUtc(),
         id = id ?? uploadKey;
 
@@ -19,6 +19,9 @@ class PendingCapture {
   String mealKey;
   final String? localTag;
   final DateTime queuedAt;
+
+  /// 촬영한 사용자(로그인 id). 다른 사용자로 로그인돼 있으면 올리지 않고 버린다. 옛 작업은 null.
+  final String? userId;
   PhotoUploadTicket? ticket;
   bool uploaded = false;
   int attempts = 0;
@@ -32,6 +35,7 @@ class PendingCapture {
         'upload_key': uploadKey,
         'meal_key': mealKey,
         'local_tag': localTag,
+        if (userId != null) 'user_id': userId,
         'queued_at': queuedAt.toIso8601String(),
         'sha256': photo.sha256,
         'width': photo.width,
@@ -58,6 +62,7 @@ class PendingCapture {
       localTag: j['local_tag'] as String?,
       queuedAt: DateTime.parse(j['queued_at'] as String),
       id: j['id'] as String?,
+      userId: j['user_id'] as String?,
     )
       ..uploaded = j['uploaded'] as bool? ?? false
       ..attempts = (j['attempts'] as num?)?.toInt() ?? 0
