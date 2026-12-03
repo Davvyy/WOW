@@ -30,7 +30,10 @@ export interface Challenge {
   rulesMd: string;
   photosPurgedAt: string | null;
   publishedAt: string | null; // ISO
+  /** 참가(=나가거나 강퇴되지 않은) 인원 */
   joined: number;
+  /** D47 참가 마감 스위치(서버 challenges.join_open, 기본 true). 끄면 새 참가만 막는다. */
+  joinOpen: boolean;
 }
 
 export interface ChallengeRules {
@@ -46,9 +49,13 @@ export interface ChallengeRules {
 
 export interface ChallengeSummary {
   challenge: Challenge;
-  openReviews: number;
-  todaySyncRate: number | null; // 0~100, 참가자 0명이면 null
-  unconfirmedMeals: number;
+  /** null = 조회 실패(확인 못 함). 0 과 구분한다. */
+  openReviews: number | null;
+  todaySyncRate: number | null; // 0~100, 참가자 0명·진행 전이면 null
+  /** 동기화율 조회가 실패했으면 true(todaySyncRate 는 null) */
+  syncRateFailed?: boolean;
+  /** null = 조회 실패(확인 못 함) */
+  unconfirmedMeals: number | null;
 }
 
 export interface OpsInfo {
@@ -117,6 +124,10 @@ export interface ReviewEvidence {
   stepsBaseline?: number;
   stepsSource?: string;
   sessionNote?: string;
+  /** 판정 대상 날의 수동 입력 걸음(daily_activity.steps_manual). null/없음 = 모름(Android 는 미지원) */
+  manualSteps?: number | null;
+  /** 참가자 기준선(baseline_median_steps)이 없어 창 안 앞 3일 중앙값으로 대신했다 */
+  baselineFromWindow?: boolean;
   photoPair?: { hash: string; labelA: string; labelB: string; mealIdA?: string | null; mealIdB?: string | null };
   photo?: { hash: string; label: string; mealId?: string | null };
   ai?: { title: string; aiKcal: number | null; confirmedKcal: number | null; substituteKcal: number | null };

@@ -28,7 +28,7 @@ export function manualTransitions(s: ChallengeStatus, joined: number): { to: Cha
     case 'draft': return [{ to: 'recruiting', label: '모집 시작' }, { to: 'cancelled', label: '취소', danger: true }];
     case 'recruiting': return [
       ...(joined === 0 ? [{ to: 'draft' as const, label: '초안으로(참가자 0명일 때)' }] : []),
-      { to: 'cancelled', label: '취소(참가자에게 공지)', danger: true },
+      { to: 'cancelled', label: '취소', danger: true },
     ];
     default: return [];
   }
@@ -62,7 +62,7 @@ export function ddayInfo(c: Challenge, today: string): { head: string; sub: stri
       return { head: `이의 D−${left}`, sub: until ? `이의 기간 ~${mdDate(until)} (7일 중 ${left}일 남음)` : '이의 기간 7일' };
     }
     case 'archived': return { head: '종료', sub: '이의 기간 종료 · 열람 전용' };
-    case 'cancelled': return { head: '취소', sub: '참가자에게 공지됨' };
+    case 'cancelled': return { head: '취소', sub: '취소된 챌린지 · 열람 전용' };
   }
 }
 

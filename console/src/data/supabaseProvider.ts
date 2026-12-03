@@ -9,7 +9,6 @@ import type {
   FinalRanking, HealthAlert, OpsInfo, Participant, ParticipantAction, ParticipantState, PurgeResult, ReasonTemplate,
   ReviewEvidence, ReviewItem, ReviewType, SimInput, SimResult, Slot, Verdict, VerdictImpact,
 } from './types';
-import { buildCsv } from '../lib/csv';
 import { addDays, mdDate, mdTime, median } from '../lib/format';
 import { healthAlertText } from '../lib/healthText';
 import { REASON_LABEL_BY_TYPE } from '../lib/verdictCopy';
@@ -42,6 +41,7 @@ function mapChallenge(r: Row, joined: number): Challenge {
   return {
     id: r.id, name: r.name, status: r.status, kind: r.kind === 'monthly' ? 'monthly' : 'operator', startDate: r.start_date, endDate: r.end_date, capacity: r.capacity == null ? null : num(r.capacity),
     inviteCode: r.invite_code ?? '', rulesMd: r.rules_md ?? '', photosPurgedAt: r.photos_purged_at ?? null, publishedAt: r.published_at ?? null, joined,
+    joinOpen: r.join_open !== false,
   };
 }
 
@@ -55,13 +55,15 @@ function mapRules(r: Row): ChallengeRules {
   };
 }
 
-async function count(table: string, filter: (q: any) => any): Promise<number> {
-  try {
-    const { count: n, error } = await filter(supabase().from(table).select('id', { count: 'exact', head: true }));
-    if (error) return 0;
-    return n ?? 0;
-  } catch { return 0; }
+/** 건수 조회. 실패하면 0 이 아니라 오류를 던진다(요약은 호출한 쪽에서 "확인 못 함"으로 바꾼다). */
+async function count(table: string, filter: (q: any) => any, what = '건수를 불러오지 못했어요'): Promise<number> {
+  const { count: n, error } = await filter(supabase().from(table).select('id', { count: 'exact', head: true }));
+  if (error) fail(what, error);
+  return n ?? 0;
 }
+/** 참가 인원: 서버 정원 검사·공지 대상과 같이 나간·강퇴된 사람은 뺀다. */
+const joinedCount = (id: string) => count('participants', (q) => q.eq('challenge_id', id).not('status', 'in', '(kicked,left)'), '참가 인원을 불러오지 못했어요');
+const orNull = <T,>(p: Promise<T>): Promise<T | null> => p.catch(() => null);
 
 export function createSupabaseApi(): ConsoleApi {
   const sb = supabase();
@@ -71,8 +73,9 @@ export function createSupabaseApi(): ConsoleApi {
   async function audit(challengeId: string, action: string, target: Record<string, unknown>) {
     // audit_logs는 append-only라 직접 쓰지 않고 log_operator_action RPC(actor = 본인 고정)로 남긴다.
     try {
-      await sb.rpc('log_operator_action', { p_challenge_id: challengeId, p_action: action, p_target: target });
-    } catch { /* 기록 실패는 화면 조치를 막지 않는다 */ }
+      const { error } = await sb.rpc('log_operator_action', { p_challenge_id: challengeId, p_action: action, p_target: target });
+      return !error;
+    } catch { return false; } // 기록 실패는 화면 조치를 막지 않는다
   }
 
   async function challengeOfParticipant(pid: string) {
@@ -83,12 +86,19 @@ export function createSupabaseApi(): ConsoleApi {
 
   async function summarize(r: Row): Promise<ChallengeSummary> {
     const today = kstToday();
-    const joined = await count('participants', (q) => q.eq('challenge_id', r.id));
-    const synced = await count('participants', (q) => q.eq('challenge_id', r.id).gte('last_synced_at', `${today}T00:00:00+09:00`));
-    const open = await api.openReviewCount(r.id).catch(() => 0);
     const live = ['checking', 'running', 'closing'].includes(r.status);
-    const unconfirmed = live ? await count('meals', (q) => q.eq('challenge_id', r.id).in('status', ['captured', 'draft'])) : 0;
-    return { challenge: mapChallenge(r, joined), openReviews: open, todaySyncRate: joined && live ? Math.round(synced / joined * 100) : null, unconfirmedMeals: unconfirmed };
+    // 실패한 항목은 0 이 아니라 null(화면 "확인 못 함")로 내린다. 참가 인원은 카드의 기본 값이라 실패하면 그대로 오류.
+    const [joined, synced, open, unconfirmed] = await Promise.all([
+      joinedCount(r.id),
+      orNull(count('participants', (q) => q.eq('challenge_id', r.id).not('status', 'in', '(kicked,left)').gte('last_synced_at', `${today}T00:00:00+09:00`))),
+      orNull(api.openReviewCount(r.id)),
+      live ? orNull(count('meals', (q) => q.eq('challenge_id', r.id).in('status', ['captured', 'draft']))) : Promise.resolve(0),
+    ]);
+    const rateKnown = joined > 0 && live;
+    return {
+      challenge: mapChallenge(r, joined), openReviews: open, unconfirmedMeals: unconfirmed,
+      todaySyncRate: rateKnown && synced != null ? Math.round(synced / joined * 100) : null, syncRateFailed: rateKnown && synced == null,
+    };
   }
 
   const api: ConsoleApi = {
@@ -117,7 +127,7 @@ export function createSupabaseApi(): ConsoleApi {
     async getChallenge(id) {
       const { data, error } = await sb.from('challenges').select('*').eq('id', id).single();
       if (error) fail('챌린지를 불러오지 못했어요', error);
-      return mapChallenge(data, await count('participants', (q) => q.eq('challenge_id', id)));
+      return mapChallenge(data, await joinedCount(id));
     },
     async getRules(challengeId): Promise<ChallengeRules> {
       const { data, error } = await sb.from('challenge_rules').select('*').eq('challenge_id', challengeId).single();
@@ -140,6 +150,7 @@ export function createSupabaseApi(): ConsoleApi {
       if (patch.capacity !== undefined) body.capacity = patch.capacity;
       const { error } = await sb.from('challenges').update(body).eq('id', id);
       if (error) fail('설정을 저장하지 못했어요', error);
+      await audit(id, 'challenge_update', body); // 직접 update 에는 서버 감사 트리거가 없다
       notify();
       return api.getChallenge(id);
     },
@@ -159,6 +170,19 @@ export function createSupabaseApi(): ConsoleApi {
       }
       notify();
     },
+    openObjectionCount: (id) => count('reviews', (q) => q.eq('challenge_id', id).eq('type', 'objection').in('status', ['open', 'appealed']), '이의 건수를 불러오지 못했어요'),
+    async setJoinOpen(id, open) {
+      // 운영자 검사·감사 로그는 서버 RPC 가 한다(D47).
+      const { data, error } = await sb.rpc('set_join_open', { p_challenge_id: id, p_open: open });
+      if (error) fail(open ? '참가를 다시 열지 못했어요' : '참가를 마감하지 못했어요', error);
+      notify();
+      const v = (data as Row | null)?.join_open;
+      return typeof v === 'boolean' ? v : open;
+    },
+    async signOut() {
+      const { error } = await sb.auth.signOut();
+      if (error) fail('로그아웃하지 못했어요', error);
+    },
     async openReviewCount(id) {
       const { data, error } = await sb.rpc('challenge_open_review_count', { p_challenge_id: id });
       if (error) fail('미결 건수를 불러오지 못했어요', error);
@@ -172,17 +196,18 @@ export function createSupabaseApi(): ConsoleApi {
     },
 
     async listParticipants(challengeId): Promise<Participant[]> {
-      const [{ data, error }, { data: chRow }] = await Promise.all([
+      const [{ data, error }, { data: chRow, error: chErr }] = await Promise.all([
         sb.from('participants').select('*, participant_notes(operator_note)').eq('challenge_id', challengeId).neq('status', 'left').order('nickname'),
         sb.from('challenges').select('status').eq('id', challengeId).single(),
       ]);
       if (error) fail('참가자를 불러오지 못했어요', error);
+      if (chErr) fail('챌린지를 불러오지 못했어요', chErr);
       const rows = data as Row[];
       const ids = rows.map((p) => p.id);
       const userIds = rows.map((p) => p.user_id).filter(Boolean);
       const today = kstToday();
       const live = ['checking', 'running', 'closing'].includes(chRow?.status);
-      const [{ data: openRows }, { data: acts }, { data: scores }, { data: devs }, { data: profs }] = await Promise.all([
+      const aux = await Promise.all([
         sb.from('reviews').select('participant_id, type, status').eq('challenge_id', challengeId).in('status', ['open', 'appealed']),
         sb.from('daily_activity').select('participant_id, steps_total, sources').eq('local_date', today).in('participant_id', ids),
         sb.from('daily_scores').select('participant_id, main_meal_count').eq('local_date', today).in('participant_id', ids),
@@ -190,6 +215,10 @@ export function createSupabaseApi(): ConsoleApi {
         // 기록 모드 사유는 profiles에 있고 운영자만 볼 수 있다(RLS). 표·CSV에는 쓰지 않는다.
         sb.from('profiles').select('user_id, record_mode_reason').in('user_id', userIds).not('record_mode_reason', 'is', null),
       ]);
+      // 보조 조회 실패를 빈 값(걸음 0·끼니 0)으로 보이면 "걸음 0 문의"에 틀린 답을 하게 된다 — 그대로 오류로 알린다.
+      const auxWhat = ['열린 검토', '오늘 걸음', '오늘 끼니', '기기', '기록 모드 사유'];
+      aux.forEach((r, i) => { if (r.error) fail(`참가자 ${auxWhat[i]}를 불러오지 못했어요`, r.error); });
+      const [{ data: openRows }, { data: acts }, { data: scores }, { data: devs }, { data: profs }] = aux;
       const opens = (openRows ?? []) as Row[];
       const actBy = new Map<string, Row>(((acts ?? []) as Row[]).map((a) => [a.participant_id, a]));
       const scBy = new Map<string, Row>(((scores ?? []) as Row[]).map((a) => [a.participant_id, a]));
@@ -199,7 +228,8 @@ export function createSupabaseApi(): ConsoleApi {
         const flagged = opens.some((o) => o.participant_id === p.id && o.type !== 'report');
         const synced = p.last_synced_at ? Date.parse(p.last_synced_at) >= Date.parse(`${today}T00:00:00+09:00`) : false;
         const kicked = p.status === 'kicked';
-        const excluded = p.status === 'excluded' || p.rank_eligible === false;
+        // 서버는 기록 모드 참가자도 rank_eligible=false 로 둔다. "순위 제외"는 운영자 조치(status)로만 판단한다.
+        const excluded = p.status === 'excluded';
         const state: ParticipantState = kicked ? 'kicked' : excluded ? 'excluded' : live && !synced ? 'unsynced' : flagged ? 'review' : p.status === 'record_mode' ? 'record' : 'normal';
         const act = actBy.get(p.id) ?? {};
         const platform = devBy.get(p.user_id);
@@ -310,19 +340,39 @@ export function createSupabaseApi(): ConsoleApi {
     },
     async auditLog(challengeId): Promise<AuditEntry[]> {
       const { data, error } = await sb.from('audit_logs').select('*').eq('challenge_id', challengeId).order('created_at', { ascending: false }).limit(30);
-      if (error) return [];
+      if (error) fail('감사 로그를 불러오지 못했어요', error);
       return (data as Row[]).map((a) => ({
         at: mdTime(a.created_at), by: a.actor_role === 'system' ? '시스템' : '운영자',
         text: `${a.action}${a.target && Object.keys(a.target).length ? ` · ${JSON.stringify(a.target)}` : ''}`,
       }));
     },
-    completedReviewCount: (id) => count('reviews', (q) => q.eq('challenge_id', id).eq('status', 'decided')),
+    completedReviewCount: (id) => count('reviews', (q) => q.eq('challenge_id', id).eq('status', 'decided'), '완료 건수를 불러오지 못했어요'),
 
     async finalRanking(challengeId): Promise<FinalRanking> {
-      const { data, error } = await sb.from('leaderboard_snapshots').select('*').eq('challenge_id', challengeId).eq('scope', 'cumulative').order('as_of', { ascending: false }).limit(5);
-      if (error) fail('최종 순위를 불러오지 못했어요', error);
-      const snaps = (data ?? []) as Row[];
-      const snap = snaps.find((s) => s.is_final) ?? snaps[0];
+      // 서버는 매일 09:00 확정 배치에서도 is_final=true 누적 스냅샷을 만들고(finalize_chain), 결과 확정(published) 때
+      // as_of=published_at 인 is_final 스냅샷을 만든다(transition_challenge). 그래서 "확정 순위"는 결과 확정 뒤,
+      // 확정 시각 이후의 is_final 스냅샷만이다. 그 전에는 가장 최근 스냅샷을 잠정으로 보여 준다.
+      const { data: chRow, error: chErr } = await sb.from('challenges').select('status, published_at').eq('id', challengeId).single();
+      if (chErr) fail('최종 순위를 불러오지 못했어요', chErr);
+      const settled = ['published', 'archived'].includes(chRow.status) && Boolean(chRow.published_at);
+      const snapQuery = (finalOnly: boolean) => {
+        let q = sb.from('leaderboard_snapshots').select('*').eq('challenge_id', challengeId).eq('scope', 'cumulative');
+        if (finalOnly) q = q.eq('is_final', true).gte('as_of', chRow.published_at);
+        return q.order('as_of', { ascending: false }).limit(1);
+      };
+      let snap: Row | undefined;
+      let isFinal = false;
+      if (settled) {
+        const { data, error } = await snapQuery(true);
+        if (error) fail('최종 순위를 불러오지 못했어요', error);
+        snap = ((data ?? []) as Row[])[0];
+        isFinal = Boolean(snap);
+      }
+      if (!snap) {
+        const { data, error } = await snapQuery(false);
+        if (error) fail('최종 순위를 불러오지 못했어요', error);
+        snap = ((data ?? []) as Row[])[0];
+      }
       // 스냅샷 rows에는 확정 끼니 수가 없어 daily_scores에서 합산한다. 검토 중 행(aggregating)은 명단에서 뺀다.
       const all = ((snap?.rows ?? []) as Row[]).filter((r) => !r.aggregating && r.participant_id);
       const top = all.slice(0, 5);
@@ -334,13 +384,14 @@ export function createSupabaseApi(): ConsoleApi {
         for (const r of (sc ?? []) as Row[]) { meals.set(r.participant_id, (meals.get(r.participant_id) ?? 0) + num(r.main_meal_count)); days.add(r.local_date); }
         counted = days.size;
       }
-      const excluded = await count('participants', (q) => q.eq('challenge_id', challengeId).eq('rank_eligible', false));
+      // 운영자가 순위 제외한 사람만(기록 모드·나감은 다른 이유로 순위에 없다).
+      const excluded = await count('participants', (q) => q.eq('challenge_id', challengeId).eq('status', 'excluded'), '순위 제외 인원을 불러오지 못했어요');
       return {
         rows: top.map((r, i) => {
           const m = meals.get(r.participant_id) ?? 0, total = Math.max(1, counted * 3);
           return { rank: num(r.rank, i + 1), nickname: r.nickname, score: num(r.score), confirmedMeals: m, mealsTotal: total, fill: Math.round(m / total * 4) };
         }),
-        total: all.length, hiddenExcluded: excluded, isFinal: Boolean(snap?.is_final), asOf: snap?.as_of ?? null,
+        total: all.length, hiddenExcluded: excluded, isFinal, asOf: snap?.as_of ?? null,
       };
     },
     async sendAnnouncement(challengeId, a: Announcement) {
@@ -350,14 +401,17 @@ export function createSupabaseApi(): ConsoleApi {
       return { recipients: num((data as Row)?.recipients ?? (data as Row)?.sent) };
     },
     async exportCsv(challengeId, type: CsvType): Promise<CsvFile> {
+      // 서버 export 만 쓴다. 예전의 브라우저 대체 생성은 상위 5명·1,000행에서 잘리고 감사 로그도 없어,
+      // 실패를 성공처럼 보이게 했다. 실패하면 그대로 알린다.
       const ch = await api.getChallenge(challengeId);
       const fn = await sb.functions.invoke(`export?type=${type}&challenge_id=${challengeId}`, { method: 'GET' });
-      if (!fn.error && typeof fn.data === 'string') {
-        return { filename: `${type}_${ch.inviteCode}.csv`, text: fn.data, rowCount: Math.max(0, fn.data.split('\n').length - 1) };
-      }
-      return clientCsv(challengeId, type, ch.inviteCode);
+      if (fn.error) fail('CSV를 만들지 못했어요(Edge Function export)', fn.error);
+      if (typeof fn.data !== 'string') fail('CSV를 만들지 못했어요', { message: '서버 응답이 CSV가 아니에요' });
+      const text = fn.data as string;
+      const lines = text.split(/\r?\n/).filter((l) => l.length > 0);
+      return { filename: `${type}_${ch.inviteCode || challengeId.slice(0, 8)}.csv`, text, rowCount: Math.max(0, lines.length - 1) };
     },
-    photoCount: (id) => count('photos', (q) => q.eq('challenge_id', id)),
+    photoCount: (id) => count('photos', (q) => q.eq('challenge_id', id), '사진 수를 불러오지 못했어요'),
     async photoUrl(mealId) {
       const { data, error } = await sb.functions.invoke('photo-url', { body: { meal_id: mealId } });
       if (error) return null; // 404(파기·없음)와 오류는 화면에서 같은 "볼 수 없어요"로 보인다.
@@ -377,10 +431,14 @@ export function createSupabaseApi(): ConsoleApi {
     const localDate: string = r.local_date ?? meal?.local_date;
     try {
       if (r.type === 'steps_spike' && localDate) {
-        const { data } = await sb.from('daily_activity').select('local_date, steps_total, sources').eq('participant_id', pid).gte('local_date', addDays(localDate, -6)).lte('local_date', localDate).order('local_date');
+        const { data } = await sb.from('daily_activity').select('local_date, steps_total, steps_manual, sources').eq('participant_id', pid).gte('local_date', addDays(localDate, -6)).lte('local_date', localDate).order('local_date');
         const rows = (data ?? []) as Row[];
         ev.steps7 = rows.map((x) => ({ label: mdDate(x.local_date), steps: num(x.steps_total) }));
-        ev.stepsBaseline = r.participants?.baseline_median_steps ?? (rows.length ? median(rows.slice(0, 3).map((x) => num(x.steps_total))) : undefined);
+        const own = r.participants?.baseline_median_steps;
+        ev.baselineFromWindow = own == null && rows.length > 0;
+        ev.stepsBaseline = own ?? (rows.length ? median(rows.slice(0, 3).map((x) => num(x.steps_total))) : undefined);
+        const day = rows.find((x) => x.local_date === localDate);
+        ev.manualSteps = day && day.steps_manual != null ? num(day.steps_manual) : null;
         ev.stepsSource = sourceLabel(r.participants?.last_sync_source);
         const { count: sess } = await sb.from('activity_sessions').select('id', { count: 'exact', head: true }).eq('participant_id', pid).eq('local_date', localDate);
         ev.sessionNote = sess ? `세션 ${sess}건` : '없음 · 걸음만 동기화';
@@ -404,31 +462,6 @@ export function createSupabaseApi(): ConsoleApi {
       }
     } catch { /* 증거 일부만 보여도 판정 화면은 열린다 */ }
     return ev;
-  }
-
-  /** 서버 export가 없을 때만 쓰는 대체 생성. 열은 lib/csv의 허용 목록만 쓴다. */
-  async function clientCsv(challengeId: string, type: CsvType, code: string): Promise<CsvFile> {
-    const { data: ps } = await sb.from('participants').select('id, nickname').eq('challenge_id', challengeId);
-    const nick = new Map<string, string>(((ps ?? []) as Row[]).map((p) => [p.id, p.nickname]));
-    const ids = [...nick.keys()];
-    const records: Row[] = [];
-    if (type === 'ranking') {
-      const r = await api.finalRanking(challengeId);
-      r.rows.forEach((x) => records.push({ rank: x.rank, nickname: x.nickname, score_total: x.score, confirmed_meals: x.confirmedMeals }));
-    } else if (type === 'scores' || type === 'activity') {
-      const { data: sc } = await sb.from('daily_scores').select('*').in('participant_id', ids).order('local_date');
-      const { data: ac } = await sb.from('daily_activity').select('participant_id, local_date, steps_total, steps_net_kcal, sessions_net_kcal, floors_kcal, a_capped').in('participant_id', ids);
-      const actBy = new Map<string, Row>(((ac ?? []) as Row[]).map((a) => [`${a.participant_id}|${a.local_date}`, a]));
-      for (const r of (sc ?? []) as Row[]) {
-        const act = actBy.get(`${r.participant_id}|${r.local_date}`) ?? {};
-        if (type === 'scores') records.push({ nickname: nick.get(r.participant_id), local_date: r.local_date, steps: num(act.steps_total), a_d: r.a_d, i_d: r.i_d, d_d: r.d_d, s_d: r.s_d, is_counted: r.is_counted });
-        else records.push({ nickname: nick.get(r.participant_id), local_date: r.local_date, steps_total: num(act.steps_total), steps_net: act.steps_net_kcal, sessions_net: act.sessions_net_kcal, floors_bonus: act.floors_kcal, a_capped: act.a_capped });
-      }
-    } else {
-      const { data: ms } = await sb.from('meals').select('participant_id, local_date, slot, status, confirmed_kcal').in('participant_id', ids).order('local_date');
-      for (const m of (ms ?? []) as Row[]) records.push({ nickname: nick.get(m.participant_id), local_date: m.local_date, slot: m.slot, status: m.status, confirmed_kcal: m.confirmed_kcal });
-    }
-    return buildCsv(type, code, records);
   }
 
   return api;

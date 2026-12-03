@@ -28,6 +28,10 @@ export interface ConsoleApi {
   transition(id: string, to: ChallengeStatus): Promise<void>;
   /** RPC challenge_open_review_count */
   openReviewCount(challengeId: string): Promise<number>;
+  /** 열린(open·appealed) 결과 이의(objection) 건수 */
+  openObjectionCount(challengeId: string): Promise<number>;
+  /** RPC set_join_open(D47 참가 마감). 서버가 저장한 값을 돌려준다. 감사 로그는 서버가 남긴다. */
+  setJoinOpen(challengeId: string, open: boolean): Promise<boolean>;
 
   /** RPC score_simulate_from_inputs (모의 경로는 mock 전용 TS 포트) */
   simulate(input: SimInput): Promise<SimResult>;
@@ -57,6 +61,8 @@ export interface ConsoleApi {
     current(): string;
     setScenario(key: string): void;
   };
+  /** 로그인 세션 종료(실서버만). 모의 데이터에는 없다. */
+  signOut?(): Promise<void>;
   /** 데이터가 바뀌면 호출되는 구독. */
   subscribe(fn: () => void): () => void;
 }

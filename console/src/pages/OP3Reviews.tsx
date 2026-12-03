@@ -67,9 +67,9 @@ export function Evidence({ r, now, rules }: { r: ReviewItem; now: string; rules:
               <div key={d.label} className={`bar ${d.steps === max ? 'hi' : i < 3 ? 'base' : ''}`}><span className="v">{fmt.int(d.steps)}</span><i style={{ height: `${(d.steps / max * H).toFixed(0)}px` }} /><span className="d">{d.label}</span></div>
             ))}
           </div>
-          {base && last ? <p className="cap">{r.dateLabel} {fmt.int(last.steps)}보 = 기준선 ×{(last.steps / base).toFixed(1)} {rules ? ` → 플래그 조건(${spikeRuleNote(rules)})` : ''} · 첫 3일이 기준선</p> : null}
+          {base && last ? <p className="cap">{r.dateLabel} {fmt.int(last.steps)}보 = 기준선 ×{(last.steps / base).toFixed(1)} {rules ? ` → 플래그 조건(${spikeRuleNote(rules)})` : ''} · {ev.baselineFromWindow ? '기준선은 이 7일 중 앞 3일 중앙값(참가자 기준선 없음)' : '기준선은 점검 기간 걸음 중앙값'}</p> : null}
           <div className="kv"><span className="k">세션 기록</span><span className="v">{ev.sessionNote ?? '없음 · 걸음만 동기화'}</span></div>
-          <div className="kv"><span className="k">출처</span><span className="v">{ev.stepsSource ?? '—'} · 수동 입력 없음</span></div>
+          <div className="kv"><span className="k">출처</span><span className="v">{ev.stepsSource ?? '—'}{ev.manualSteps == null ? '' : ev.manualSteps > 0 ? ` · 수동 입력 ${fmt.int(ev.manualSteps)}보(점수 제외)` : ' · 수동 입력 없음'}</span></div>
         </div>
         <Appeal r={r} now={now} />
       </>
@@ -123,7 +123,7 @@ function AiVs({ r }: { r: ReviewItem }) {
         <Ms name="arrow_forward" />
         <div className="box"><span className="k">{ai.aiKcal != null ? '본인 확정' : '무효 시 대체값'}</span><span className="v">{ai.aiKcal != null ? (ai.confirmedKcal != null ? <>약 {fmt.int(ai.confirmedKcal)} <small>kcal</small></> : '—') : ai.substituteKcal != null ? <>약 {fmt.int(ai.substituteKcal)} <small>kcal</small></> : '—'}</span></div>
       </div>
-      {ai.title ? <p className="cap">{ai.title}{ai.aiKcal != null && ai.confirmedKcal != null ? ` · 하향 폭 ${Math.round((1 - ai.confirmedKcal / ai.aiKcal) * 100)}% (하향 수정 기준 50% 이상)` : ''}</p> : null}
+      {ai.title || (ai.aiKcal != null && ai.confirmedKcal != null) ? <p className="cap">{ai.title}{ai.aiKcal != null && ai.confirmedKcal != null ? `${ai.title ? ' · ' : ''}하향 폭 ${Math.round((1 - ai.confirmedKcal / ai.aiKcal) * 100)}%${r.type === 'downward_edit' ? ' (AI 추정보다 절반 넘게 낮으면 검토)' : ''}` : ''}</p> : null}
     </div>
   );
 }
@@ -134,7 +134,7 @@ function Appeal({ r, now }: { r: ReviewItem; now: string }) {
     <div className="card">
       <div className="card-head"><p className="title">{objection ? '이의 내용' : '소명'}</p>
         {r.appealText ? <Chip kind="review" icon="mark_chat_read">도착 {r.appealAt}</Chip> : <Chip icon="hourglass_top">{objection ? '이의' : '소명'} 대기 · 남은 {Math.max(0, hoursLeft(r.slaDueAt, now))}h</Chip>}</div>
-      {r.appealText ? <div className="quote">{r.appealText}{objection ? null : <p className="cap">소명 1회 · 72h · 첨부 1장</p>}</div>
+      {r.appealText ? <div className="quote">{r.appealText}{objection ? null : <p className="cap">소명은 한 건에 1회</p>}</div>
         : <div className="quote muted">{objection ? '이의 본문이 없어요.' : '아직 소명이 없어요. 기간이 지나면 기록으로만 확인해요.'}</div>}
     </div>
   );
@@ -254,9 +254,9 @@ export function OP3Reviews() {
   const nav = useNavigate();
   const [sp, setSp] = useSearchParams();
   const { data: list, error, reload } = useLoad(() => api.listReviews(ch.id), [ch.id]);
-  const { data: audit } = useLoad(() => api.auditLog(ch.id), [ch.id]);
+  const { data: audit, error: auditErr } = useLoad(() => api.auditLog(ch.id), [ch.id]);
   const { data: rules } = useLoad(() => api.getRules(ch.id), [ch.id]);
-  const { data: doneCount } = useLoad(() => api.completedReviewCount(ch.id), [ch.id]);
+  const { data: doneCount, error: doneErr } = useLoad(() => api.completedReviewCount(ch.id), [ch.id]);
 
   const sorted = useMemo(() => [...(list ?? [])].sort((a, b) => (a.status === 'decided' ? 1 : 0) - (b.status === 'decided' ? 1 : 0) || Date.parse(a.slaDueAt) - Date.parse(b.slaDueAt)), [list]);
   const open = sorted.filter((r) => r.status !== 'decided');
@@ -274,10 +274,10 @@ export function OP3Reviews() {
       <PageHead id="OP3" title="검토 큐 · 판정" lead="플래그·신고·소명을 한 큐에서 증거와 함께 72h 안에 판정 · 문구는 판정 템플릿만" />
       <div className="grid kpi">
         <div className="card"><span className="k"><Ms name="gavel" cls="xs" />미결</span><span className="v" style={{ color: open.length ? 'var(--fg)' : 'var(--good)' }}>{open.length}<small>건</small></span>
-          <span className="s">플래그 {open.filter((r) => r.type !== 'report').length} · 신고 {open.filter((r) => r.type === 'report').length} · 소명 도착 {open.filter((r) => r.status === 'appealed').length}</span></div>
+          <span className="s">플래그 {open.filter((r) => r.type !== 'report' && r.type !== 'objection').length} · 신고 {open.filter((r) => r.type === 'report').length} · 이의 {open.filter((r) => r.type === 'objection').length} · 소명 도착 {open.filter((r) => r.status === 'appealed').length}</span></div>
         <div className="card"><span className="k"><Ms name="timer" cls="xs" />24h 이내</span><span className="v" style={{ color: soon ? 'var(--warn)' : 'var(--fg)' }}>{soon}<small>건</small></span><span className="s">SLA 72h · 임박은 텍스트로도 표시</span></div>
         <div className="card"><span className="k"><Ms name="alarm" cls="xs" />초과</span><span className="v" style={{ color: over ? 'var(--critical)' : 'var(--fg)' }}>{over}<small>건</small></span><span className="s">초과 시 &quot;설명 기간이 지나 기록으로만 확인했어요&quot;</span></div>
-        <div className="card"><span className="k"><Ms name="task_alt" cls="xs" />완료</span><span className="v">{doneCount ?? 0}<small>건</small></span><span className="s">점검 기간 이후 누적</span></div>
+        <div className="card"><span className="k"><Ms name="task_alt" cls="xs" />완료</span><span className="v">{doneCount != null ? <>{doneCount}<small>건</small></> : <small>{doneErr ? '확인 못 함' : '—'}</small>}</span><span className="s">점검 기간 이후 누적</span></div>
       </div>
 
       {open.length === 0 ? (
@@ -328,7 +328,7 @@ export function OP3Reviews() {
       <div className="card">
         <div className="card-head"><p className="title"><Ms name="history" cls="sm" />감사 로그</p><Chip>append-only · 종료+90일 보존</Chip></div>
         <div className="log">{(audit ?? []).map((a, i) => <span key={i} style={{ display: 'contents' }}><span className="num">{a.at}</span><b>{a.by}</b><span>{a.text}</span></span>)}</div>
-        {!(audit ?? []).length ? <p className="cap">기록이 없어요</p> : null}
+        {auditErr && !audit ? <p className="cap" role="alert" style={{ color: 'var(--critical)' }}>{auditErr.message}</p> : !(audit ?? []).length ? <p className="cap">기록이 없어요</p> : null}
       </div>
       <p className="cap">{mdTime(ops.nowIso)} 기준</p>
     </>

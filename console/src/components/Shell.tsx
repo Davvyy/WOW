@@ -45,10 +45,11 @@ function ReviewBar() {
 }
 
 function SideNav() {
-  const { api, ops, version } = useConsole();
+  const { api, ops, version, toast } = useConsole();
+  const [leaving, setLeaving] = useState(false);
   const match = useMatch('/c/:cid/*');
   const cid = match?.params.cid;
-  const { data: pend } = useLoad(() => (cid ? api.openReviewCount(cid) : Promise.resolve(0)), [cid]);
+  const { data: pend, error: pendErr } = useLoad(() => (cid ? api.openReviewCount(cid) : Promise.resolve(0)), [cid]);
   const { data: ch } = useLoad(() => (cid ? api.getChallenge(cid) : Promise.resolve(null)), [cid, version]);
   const items = [
     { to: 'settings', id: 'OP1', icon: 'tune', name: '설정 · 규칙 · 초대코드' },
@@ -67,10 +68,19 @@ function SideNav() {
       {cid ? items.map((it) => (
         <NavLink key={it.id} className="item sub" to={`/c/${cid}/${it.to}`}>
           <Ms name={it.icon} /><span><span className="id">{it.id}</span><span className="nm">{it.name}</span></span>
-          {it.id === 'OP3' ? <span className={`badge ${n ? '' : 'zero'}`} aria-label={`미결 ${n}건`}>{n}</span> : <span />}
+          {it.id === 'OP3' ? (pend == null && pendErr ? <span className="badge" aria-label="미결 건수 확인 못 함" title="미결 건수 확인 못 함">?</span> : <span className={`badge ${n ? '' : 'zero'}`} aria-label={`미결 ${n}건`}>{n}</span>) : <span />}
         </NavLink>
       )) : null}
-      <div className="foot"><span className="av">{ops.operatorName.slice(0, 1)}</span><span>운영자 {ops.operatorName} · 감사 로그 ON</span></div>
+      <div className="foot"><span className="av">{ops.operatorName.slice(0, 1)}</span><span>운영자 {ops.operatorName} · 감사 로그 ON</span>
+        {api.signOut ? (
+          // 세션은 브라우저에 남는다(supabase-js). 공용 PC 에서 쓰고 나면 로그아웃해야 한다. 로그인 화면 전환은 AuthGate 가 한다.
+          <button className="btn sm quiet" disabled={leaving} onClick={async () => {
+            setLeaving(true);
+            try { await api.signOut!(); } catch (e) { toast((e as Error).message, 'error'); }
+            setLeaving(false);
+          }}><Ms name="logout" />로그아웃</button>
+        ) : null}
+      </div>
     </nav>
   );
 }

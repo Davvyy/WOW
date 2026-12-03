@@ -70,7 +70,7 @@ function MiniLedger({ name, days }: { name: string; days: DayRow[] }) {
 }
 
 function ParticipantDrawer({ p, alerts, hasOpenReview, onClose, onAction }: { p: Participant; alerts: HealthAlert[]; hasOpenReview: string | null; onClose: () => void; onAction: (a: ParticipantAction, p: Participant) => void }) {
-  const { api, toast, ops } = useConsole();
+  const { api, ops } = useConsole();
   const nav = useNavigate();
   const ch = useChallenge();
   const { data: days } = useLoad(() => api.participantDays(p.id), [p.id]);
@@ -78,7 +78,6 @@ function ParticipantDrawer({ p, alerts, hasOpenReview, onClose, onAction }: { p:
   useEffect(() => { setMemo(p.operatorNote); }, [p.id, p.operatorNote]);
   const st = stateCell(p);
   const mine = alerts.filter((a) => a.participantId === p.id);
-  const hasSession = Boolean(days?.length && p.watch);
   return (
     <Drawer label={`참가자 상세: ${p.nickname}`} onClose={onClose} head={
       <>
@@ -90,20 +89,19 @@ function ParticipantDrawer({ p, alerts, hasOpenReview, onClose, onAction }: { p:
       </>
     }>
       {p.state === 'unsynced' ? (
-        <Banner kind="warn" icon="sync_problem" action={<button className="btn sm secondary" onClick={() => toast('P4 연결 진단 안내를 보냈어요 · 당사자에게만', 'send')}>P4 진단 안내</button>}>
-          <b>오늘 동기화 없음</b> · 마지막 {p.lastSyncedAt ?? '—'}<br /><span className="cap">Galaxy는 삼성헬스 → Health Connect 동기화 OFF가 흔한 원인이에요</span>
+        <Banner kind="warn" icon="sync_problem">
+          <b>오늘 동기화 없음</b> · 마지막 {p.lastSyncedAt ?? '—'}<br /><span className="cap">Galaxy는 삼성헬스 → Health Connect 동기화 OFF가 흔한 원인이에요 · 콘솔에서 안내를 보내는 기능은 아직 없어요. 당사자에게 앱 P4(연결 진단)를 열어 보라고 직접 알려 주세요</span>
         </Banner>
       ) : null}
       <div className="card"><p className="title">연결 상태</p>
         <div className="kv"><span className="k">기기</span><span className="v">{p.device}</span></div>
         <div className="kv"><span className="k">출처 · 플랫폼</span><span className="v">{p.source} · {p.platform}</span></div>
         <div className="kv"><span className="k">마지막 동기화</span><span className="v">{p.lastSyncedAt ?? '—'}</span></div>
-        <div className="kv"><span className="k">권한</span><span className="v">{p.state === 'unsynced' ? <Chip kind="warn" icon="warning">걸음 읽기 · 확인 필요</Chip> : <Chip kind="good" icon="check">걸음 · 세션 · 층수 읽기</Chip>}</span></div>
       </div>
       <div className="card"><p className="title">출처 목록</p>
         <div className="kv"><span className="k">걸음</span><span className="v">{p.source} (자동)</span></div>
-        <div className="kv"><span className="k">세션</span><span className="v">{hasSession ? 'Apple Watch 운동' : '없음'}</span></div>
-        <div className="kv"><span className="k">수동 입력</span><span className="v">없음 · 인정하지 않아요</span></div>
+        <div className="kv"><span className="k">워치 기록(오늘)</span><span className="v">{p.watch ? '있음' : '없음'}</span></div>
+        <div className="kv"><span className="k">수동 입력</span><span className="v">점수에 넣지 않아요(규칙)</span></div>
       </div>
       <div className="card">
         <div className="card-head"><p className="title">일별 A/I/S 미니 장부</p>
@@ -164,7 +162,9 @@ export function OP2Participants() {
     return [...r].sort((a, b) => (val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * sort.dir);
   }, [people, flt, sort]);
   const unsyncedN = (people ?? []).filter((p) => p.state === 'unsynced').length;
-  const pend = summary?.openReviews ?? 0;
+  // null = 조회 실패. 0 과 구분해 "확인 못 함"으로 보인다.
+  const pend = summary ? summary.openReviews : undefined;
+  const unknown = '확인 못 함';
   const empty = !!people && people.length === 0;
   const drawerP = whoId ? people?.find((p) => p.id === whoId) : undefined;
   const openReviewIdOf = (pid: string) => reviews?.find((r) => r.participantId === pid && r.status !== 'decided')?.id ?? null;
@@ -191,12 +191,13 @@ export function OP2Participants() {
     <div className="grid kpi">
       <div className="card"><span className="k"><Ms name="group" cls="xs" />참가자</span><span className="v">{ch.joined}{ch.capacity == null ? null : <small>/ {ch.capacity}</small>}</span>
         <span className="s">{empty ? (ch.kind === 'monthly' ? '모집 중 · 앱에서 바로 참가' : `모집 중 · 초대코드 ${ch.inviteCode}`) : <><Chip icon="watch">워치 {(people ?? []).filter((p) => p.watch).length}</Chip> <Chip>기록 모드 {(people ?? []).filter((p) => p.state === 'record').length}</Chip></>}</span></div>
-      <div className="card"><span className="k"><Ms name="sync" cls="xs" />오늘 동기화율</span><span className="v">{summary?.todaySyncRate ?? 0}<small>%</small></span>
+      <div className="card"><span className="k"><Ms name="sync" cls="xs" />오늘 동기화율</span><span className="v">{summary?.syncRateFailed ? <small>{unknown}</small> : summary?.todaySyncRate != null ? <>{summary.todaySyncRate}<small>%</small></> : '—'}</span>
         <span className="s">{empty ? '—' : `미동기화 ${unsyncedN}명`}</span></div>
-      <div className="card"><span className="k"><Ms name="restaurant" cls="xs" />미확정 끼니</span><span className="v">{summary?.unconfirmedMeals ?? 0}</span><span className="s">{empty ? '—' : '내일 09:00 자동 확정'}</span></div>
-      <button className="card" style={{ textAlign: 'left', cursor: 'pointer' }} onClick={() => nav(`/c/${ch.id}/reviews`)} aria-label={`미결 검토 ${pend}건 · 검토 큐 열기`}>
-        <span className="k"><Ms name="gavel" cls="xs" />미결 검토</span><span className="v" style={{ color: pend ? 'var(--critical)' : 'var(--good)' }}>{pend}<small>건</small></span>
-        <span className="s">{pend ? '검토 큐 열기' : '최종 확정 가능'} <Ms name="chevron_right" cls="xs" /></span>
+      <div className="card"><span className="k"><Ms name="restaurant" cls="xs" />미확정 끼니</span><span className="v">{summary && summary.unconfirmedMeals == null ? <small>{unknown}</small> : summary?.unconfirmedMeals ?? '—'}</span><span className="s">{empty ? '—' : '내일 09:00 자동 확정'}</span></div>
+      <button className="card" style={{ textAlign: 'left', cursor: 'pointer' }} onClick={() => nav(`/c/${ch.id}/reviews`)} aria-label={`미결 검토 ${pend == null ? unknown : `${pend}건`} · 검토 큐 열기`}>
+        <span className="k"><Ms name="gavel" cls="xs" />미결 검토</span>
+        {pend == null ? <span className="v"><small>{summary ? unknown : '—'}</small></span> : <span className="v" style={{ color: pend ? 'var(--critical)' : 'var(--good)' }}>{pend}<small>건</small></span>}
+        <span className="s">{pend === 0 ? '최종 확정 가능' : '검토 큐 열기'} <Ms name="chevron_right" cls="xs" /></span>
       </button>
     </div>
   );
@@ -218,7 +219,7 @@ export function OP2Participants() {
             </div>
             <span className="cap">{filter === 'all' ? `${rows.length}/${ch.joined}명 표시` : `${rows.length}명`} · 내보내기는 OP4에서만</span>
           </div>
-          {filter === 'unsynced' ? <div style={{ padding: '10px 18px 0' }}><Banner kind="warn" icon="sync_problem"><b>미동기화 {rows.length}명</b> · Health Connect 동기화 OFF가 흔한 원인이에요. 드로어에서 P4 진단 안내를 보낼 수 있어요.</Banner></div> : null}
+          {filter === 'unsynced' ? <div style={{ padding: '10px 18px 0' }}><Banner kind="warn" icon="sync_problem"><b>미동기화 {rows.length}명</b> · Health Connect 동기화 OFF가 흔한 원인이에요. 당사자에게 앱 P4(연결 진단)를 열어 보라고 알려 주세요.</Banner></div> : null}
           <div className="table-wrap" style={{ padding: '6px 18px 10px' }}>
             <table className="table" id="peopleTable">
               <caption className="sr">참가자 표</caption>

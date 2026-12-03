@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Avatar, Banner, Chip, ErrorBox, Fill4, Loading, Modal, Ms, PageHead } from '../components/ui';
 import { useChallenge } from '../components/Shell';
 import { useConsole, useLoad } from '../context';
-import type { CsvFile, CsvType } from '../data/types';
+import type { Challenge, CsvFile, CsvType } from '../data/types';
 import { CSV_LABEL } from '../lib/csv';
-import { fmt, mdDate, mdTime } from '../lib/format';
+import { addDays, fmt, mdDate, mdTime } from '../lib/format';
 import { objectionDaysLeft, objectionUntil } from '../lib/lifecycle';
 
 const TITLE_MAX = 40;
@@ -17,16 +17,33 @@ const CSV_META: Record<CsvType, { icon: string; hint: string }> = {
   activity: { icon: 'directions_walk', hint: 'steps_net · sessions_net · floors · a_capped' },
 };
 
+/** 공지 기본 문구: 이 챌린지의 종료일·이의 기한에서 만든다(다른 챌린지 날짜가 섞이지 않게). */
+export function defaultNotice(ch: Pick<Challenge, 'endDate' | 'publishedAt' | 'status'>): { title: string; body: string } {
+  const fin = `${mdDate(addDays(ch.endDate, 1))} 09:00`;
+  if (ch.status === 'cancelled') return { title: '챌린지가 취소됐어요', body: '운영 사정으로 이 챌린지를 취소했어요. 함께해 주셔서 고마워요.' };
+  const until = objectionUntil(ch);
+  if (until) return { title: '최종 결과를 발표했어요', body: `최종 결과가 확정됐어요. 이의는 ${mdDate(until)}까지 앱에서 낼 수 있어요.` };
+  return {
+    title: `최종 결과는 ${fin} 이후 발표돼요`,
+    body: `마지막 날(${mdDate(ch.endDate)}) 기록은 ${fin}에 확정되고, 운영자 확인 뒤 결과가 발표돼요. 이의 기간은 발표 뒤 7일이에요.`,
+  };
+}
+
 export function OP4Results() {
   const ch = useChallenge();
   const { api, ops, toast } = useConsole();
   const nav = useNavigate();
   const { data: pend, error: pendErr, reload } = useLoad(() => api.openReviewCount(ch.id), [ch.id, ch.status]);
   const { data: ranking } = useLoad(() => api.finalRanking(ch.id), [ch.id, ch.status]);
-  const { data: photos } = useLoad(() => api.photoCount(ch.id), [ch.id]);
+  const { data: photos, error: photosErr } = useLoad(() => api.photoCount(ch.id), [ch.id]);
+  const settled = ch.status === 'published' || ch.status === 'archived';
+  const { data: objections, error: objErr } = useLoad(() => (settled ? api.openObjectionCount(ch.id) : Promise.resolve(0)), [ch.id, ch.status]);
+  const photoTxt = photos != null ? `${fmt.int(photos)}장` : photosErr ? '사진 수 확인 못 함' : '사진 수 확인 중';
 
-  const [title, setTitle] = useState('최종 결과는 11.3 09:00에 확정돼요');
-  const [body, setBody] = useState('마지막 날(11.2) 기록은 11.3 09:00에 확정되고, 운영자 확인 뒤 같은 날 발표돼요. 이의 기간은 11.10까지예요.');
+  const [title, setTitle] = useState(() => defaultNotice(ch).title);
+  const [body, setBody] = useState(() => defaultNotice(ch).body);
+  const [sending, setSending] = useState(false);
+  const sendLock = useRef(false); // 재렌더 전 두 번째 클릭도 막는다(공지는 되돌릴 수 없다)
   const [preview, setPreview] = useState(false);
   const [sent, setSent] = useState<number | null>(null);
   const [csv, setCsv] = useState<Partial<Record<CsvType, CsvFile & { url: string; at: string }>>>({});
@@ -44,7 +61,8 @@ export function OP4Results() {
   const until = objectionUntil(ch);
   const timer = objectionDaysLeft(ch, ops.today);
   const n = pend ?? 0;
-  const noticeLocked = archived || ch.status === 'cancelled' || ch.status === 'draft';
+  // 서버 announce_challenge 는 상태를 보지 않는다. 취소된 챌린지도 참가자에게 알려야 하므로 열어 둔다.
+  const noticeLocked = archived || ch.status === 'draft';
 
   async function publish() {
     setBusy(true);
@@ -60,8 +78,11 @@ export function OP4Results() {
     setBusy(false);
   }
   async function send() {
+    if (sendLock.current) return;
+    sendLock.current = true; setSending(true);
     try { const r = await api.sendAnnouncement(ch.id, { title: title.trim(), body: body.trim() }); setSent(r.recipients); toast(`${r.recipients}명에게 보냈어요 · N-03 · P5 배너·P12 공지 목록에 보관`, 'send'); }
     catch (e) { toast((e as Error).message, 'error'); }
+    sendLock.current = false; setSending(false);
   }
   async function makeCsv(t: CsvType) {
     try {
@@ -98,15 +119,16 @@ export function OP4Results() {
   else if (published) banner = (
     <Banner lg kind="brand" icon="verified" role="status" action={
       <div style={{ minWidth: 180, display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {objections ? <button className="btn sm secondary" onClick={() => nav(`/c/${ch.id}/reviews`)}><Ms name="gavel" />이의 검토 {objections}건</button> : null}
         <span className="cap" style={{ color: 'inherit', textAlign: 'right' }}>이의 기간 {timer.elapsed}/7일 경과</span>
         <div className="gauge" aria-label={`이의 기간 7일 중 ${timer.elapsed}일 경과, ${timer.left}일 남음`}><i style={{ width: `${(timer.elapsed / 7 * 100).toFixed(0)}%` }} /></div>
       </div>}>
-      <b>결과 확정 {ch.publishedAt ? mdTime(ch.publishedAt) : ''}</b> · 이의 기간 ~{until ? mdDate(until) : ''} · 이의 0건<br /><span className="cap">7일 중 {timer.left}일 남음 · 이의가 접수되면 OP3 큐(이의)로 들어와요</span>
+      <b>결과 확정 {ch.publishedAt ? mdTime(ch.publishedAt) : ''}</b> · 이의 기간 ~{until ? mdDate(until) : ''} · {objections != null ? `이의 ${objections}건` : objErr ? '이의 건수 확인 못 함' : '이의 건수 확인 중'}<br /><span className="cap">7일 중 {timer.left}일 남음 · 이의가 접수되면 OP3 큐(이의)로 들어와요</span>
     </Banner>
   );
   else if (archived) banner = (
     <Banner lg kind="neutral" icon="inventory_2" role="status">
-      <b>종료{purged ? ` · ${fmt.int(photos ?? 0)}장 파기 완료 ${mdTime(ch.photosPurgedAt!)}` : ' · 사진 파기 전'}</b> · 열람 전용<br /><span className="cap">일별 점수는 익명으로 보존 후 삭제 · 감사 로그 종료+90일</span>
+      <b>종료{purged ? ` · ${photoTxt} 파기 완료 ${mdTime(ch.photosPurgedAt!)}` : ' · 사진 파기 전'}</b> · 열람 전용<br /><span className="cap">일별 점수는 익명으로 보존 후 삭제 · 감사 로그 종료+90일</span>
     </Banner>
   );
   else banner = <Banner lg kind="neutral" icon="schedule" role="status"><b>아직 집계 마감 전이에요</b><br /><span className="cap">종료일 다음 날 09:00 확정 배치가 끝나면 집계 마감(Closing)에서 최종 확정할 수 있어요</span></Banner>;
@@ -123,11 +145,11 @@ export function OP4Results() {
         <div className="table-wrap">
           <table className="table">
             <caption className="sr">최종 순위 표</caption>
-            <thead><tr><th scope="col" className="num" style={{ textAlign: 'left' }}>순위</th><th scope="col">닉네임</th><th scope="col" className="num">누적 점수(추정)</th><th scope="col" className="num">확정 끼니</th><th scope="col">반영률</th></tr></thead>
+            <thead><tr><th scope="col" className="num" style={{ textAlign: 'left' }}>순위</th><th scope="col">닉네임</th><th scope="col" className="num">순위 점수(추정)</th><th scope="col" className="num">확정 끼니</th><th scope="col">반영률</th></tr></thead>
             <tbody>
               {(ranking?.rows ?? []).map((r) => (
                 <tr key={r.rank + r.nickname}>
-                  <td className="num" style={{ textAlign: 'left', fontSize: 16 }}>{r.rank}{r.rank <= 3 ? <Ms name="workspace_premium" cls="xs" /> : null}</td>
+                  <td className="num" style={{ textAlign: 'left', fontSize: 16 }}>{r.rank > 0 ? r.rank : <span className="cap">순위 대기</span>}{r.rank >= 1 && r.rank <= 3 ? <Ms name="workspace_premium" cls="xs" /> : null}</td>
                   <td><Avatar name={r.nickname} /> {r.nickname}</td>
                   <td className="num" style={{ fontSize: 16 }}>약 {fmt.k1(r.score)}</td>
                   <td className="num">{r.confirmedMeals} / {r.mealsTotal}</td>
@@ -149,7 +171,7 @@ export function OP4Results() {
           {preview ? <div className="push" id="noticePreview" aria-live="polite"><div className="app brandmark" aria-hidden="true" /><div style={{ flex: 1, minWidth: 0 }}><div className="t"><span>{title}</span><small>N-03 · P5 배너 · P12 공지 목록 보관</small></div><div className="b">{body}</div></div></div> : null}
           <div className="btn-row">
             <button className="btn secondary" disabled={noticeLocked || !title.trim() || !body.trim()} onClick={() => setPreview(true)}><Ms name="preview" />미리보기</button>
-            <button className="btn" disabled={!preview || sent != null || noticeLocked} onClick={send}><Ms name="send" />보내기</button>
+            <button className="btn" disabled={!preview || sent != null || noticeLocked || sending} onClick={send}><Ms name="send" />보내기</button>
             <span className="cap">미리보기 필수 · 전원 {ch.joined}명 · 공지·판정 알림은 참가자가 끌 수 없어요</span>
           </div>
         </div>
@@ -174,9 +196,9 @@ export function OP4Results() {
 
           <div className="card" id="destroyCard">
             <div className="card-head"><p className="title"><Ms name="delete_forever" cls="sm" />사진 원본 파기</p>
-              {purged ? <Chip kind="good" icon="check_circle">{fmt.int(photos ?? 0)}장 파기 완료 {mdTime(ch.photosPurgedAt!)}</Chip> : <Chip icon="schedule">이의 기간 종료 후 활성{until ? ` · ~${mdDate(until)}` : ''}</Chip>}</div>
+              {purged ? <Chip kind="good" icon="check_circle">{photoTxt} 파기 완료 {mdTime(ch.photosPurgedAt!)}</Chip> : <Chip icon="schedule">이의 기간 종료 후 활성{until ? ` · ~${mdDate(until)}` : ''}</Chip>}</div>
             <label className="checkrow"><input type="checkbox" checked={purged || destroyChk} disabled={!archived || purged} onChange={(e) => setDestroyChk(e.target.checked)} />
-              <span>사진 원본 파기(해시·확정값만 보존)<span className="d">되돌릴 수 없어요 · {fmt.int(photos ?? 0)}장 · 비공개 버킷</span></span></label>
+              <span>사진 원본 파기(해시·확정값만 보존)<span className="d">되돌릴 수 없어요 · {photoTxt} · 비공개 버킷</span></span></label>
             <div className="btn-row"><button className="btn critical" disabled={!archived || purged || !destroyChk} onClick={() => setDestroyModal(true)}><Ms name="delete_forever" />파기 실행</button>
               <span className="cap">{purged ? '파기 완료 · 열람 전용' : archived ? '체크 후 파기 실행을 눌러 주세요' : published ? `이의 기간이 끝나는 ${until ? mdDate(until) : ''} 이후 체크할 수 있어요` : '결과 확정 → 7일 이의 기간 → 종료(Archived) 후 활성'}</span></div>
           </div>
@@ -194,7 +216,7 @@ export function OP4Results() {
       {destroyModal ? (
         <Modal id="mPurge" onClose={() => setDestroyModal(false)} title={<><Ms name="delete_forever" />사진 원본을 파기할까요?</>}
           acts={<><button className="btn quiet" onClick={() => setDestroyModal(false)}>돌아가기</button><button className="btn critical" disabled={busy} onClick={purge}><Ms name="delete_forever" />파기 실행</button></>}>
-          <p className="body">되돌릴 수 없어요. 사진 {fmt.int(photos ?? 0)}장의 원본이 삭제되고 해시와 확정값만 남아요.</p>
+          <p className="body">되돌릴 수 없어요. 사진 {photoTxt}의 원본이 삭제되고 해시와 확정값만 남아요.</p>
         </Modal>
       ) : null}
     </>

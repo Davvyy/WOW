@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Banner, Chip, ErrorBox, Loading, Modal, Ms, PageHead } from '../components/ui';
 import { useChallenge } from '../components/Shell';
 import { useConsole, useLoad } from '../context';
@@ -11,7 +11,8 @@ import { SAMPLES } from '../lib/samples';
 
 const INVITE_BASE = (import.meta.env.VITE_INVITE_BASE as string | undefined) ?? 'https://challory.app/j/';
 const MD_MAX = 2000;
-const DEFAULT_MD = '## 운영자 추가 규칙\n- 회식 날(10.17)은 저녁 자동 확정 대신 대체값 적용을 요청할 수 있어요(운영자에게 메시지).\n- 상품은 상위 3명 + 반영률 100% 달성자 추첨 2명.';
+// 날짜·상품 같은 챌린지별 사실은 넣지 않는다(운영자가 채워 넣을 자리만 둔다).
+const DEFAULT_MD = '## 운영자 추가 규칙\n- 문의는 운영자에게 메시지로 보내 주세요.\n- (상품·시상 기준이 있으면 여기에 적어 주세요)';
 
 function constCards(r: ChallengeRules) {
   return [
@@ -40,14 +41,14 @@ function MdView({ md }: { md: string }) {
   );
 }
 
-/** 참가자가 보는 규칙 화면(P11) 미리보기 — 상수는 서버가 돌려준 규칙·샘플 계산에서 읽는다. */
+/** 참가자 규칙 화면(P11)의 요약 미리보기 — 상수는 서버 규칙·샘플 계산에서 읽는다. 앱 화면의 모든 블록·문장과 같지는 않다. */
 function P11Preview({ md, rules, mP, name, operator }: { md: string; rules: ChallengeRules; mP: number; name: string; operator: string }) {
   const M = fmt.int(mP);
   const cards: [string, string, string, string][] = [
     ['①', '먹은 걸 찍어요', `세 끼를 찍고 확정하면 끝. 안 찍은 끼니는 약 ${M} kcal로, 간식은 찍은 만큼 더해져요.`, `대체값 ${M} · ${rules.snackKcal > 0 ? `간식 ${rules.snackKcal} 미만` : '간식은 찍은 만큼'}`],
     ['②', '움직여요', `걸음·달리기·계단 자동 기록만 인정. 하루 활동 최대 약 ${fmt.int(rules.c)} kcal.`, `활동 상한 ${fmt.int(rules.c)} · 걸음 ${fmt.int(rules.stepsCap)}`],
     ['③', '점수는 이렇게', `(기초대사 + 활동) − 섭취 = 순적자. ${rules.t} kcal면 100점, 최대 150점.`, `T ${rules.t} · 최대 150점`],
-    ['④', '공정하게', '폰이든 워치든 같은 공식. 이상 기록은 조용히 확인하고 설명 기회를 드려요.', '소명 1회 · 72시간'],
+    ['④', '공정하게', '폰이든 워치든 같은 공식. 이상 기록은 조용히 확인하고 설명 기회를 드려요.', '소명 1회'],
   ];
   return (
     <section className="pframe" aria-label="참가자 규칙 미리보기">
@@ -119,6 +120,13 @@ export function OP1Settings() {
   const [kakao, setKakao] = useState(false);
   const [modal, setModal] = useState<ChallengeStatus | null>(null);
   const [formErr, setFormErr] = useState<string | null>(null);
+  const [transBusy, setTransBusy] = useState(false);
+  const transLock = useRef(false); // 같은 틱의 두 번째 클릭(재렌더 전)도 막는다
+  const [joinOpen, setJoinOpen] = useState(ch.joinOpen);
+  useEffect(() => { setJoinOpen(ch.joinOpen); }, [ch.id, ch.joinOpen]);
+  const [joinBusy, setJoinBusy] = useState(false);
+  const joinLock = useRef(false);
+  const joinEditable = ['draft', 'recruiting', 'checking', 'running'].includes(ch.status);
 
   // 샘플 시뮬레이션 — 서버 RPC(모의 데이터는 TS 포트). 규칙이 바뀌면 다시 계산한다.
   const [sims, setSims] = useState<(SimResult | null)[]>([null, null, null]);
@@ -159,11 +167,27 @@ export function OP1Settings() {
     try { await navigator.clipboard.writeText(text); toast(msg); } catch { toast(`${msg} (클립보드 권한이 없어 직접 복사해 주세요)`, 'content_copy'); }
   }
   async function doTransition(to: ChallengeStatus) {
+    if (transLock.current) return;
+    transLock.current = true; setTransBusy(true);
     try {
       await api.transition(ch.id, to);
       setModal(null);
-      toast(to === 'recruiting' ? '모집을 시작했어요 · 초대코드 활성화 · 감사 로그 기록' : to === 'cancelled' ? '챌린지를 취소했어요 · 참가자 공지(N-03) · 감사 로그 기록' : '초안으로 되돌렸어요 · 초대코드 비활성', 'campaign');
+      // 서버 취소 전환은 상태·감사 로그만 바꾸고 참가자 알림은 보내지 않는다(transition_challenge).
+      toast(to === 'recruiting' ? '모집을 시작했어요 · 초대코드 활성화 · 감사 로그 기록' : to === 'cancelled' ? '챌린지를 취소했어요 · 감사 로그 기록 · 참가자 알림은 OP4 공지로 보내 주세요' : '초안으로 되돌렸어요 · 초대코드 비활성', 'campaign');
     } catch (e) { setModal(null); toast((e as Error).message, 'error'); }
+    transLock.current = false; setTransBusy(false);
+  }
+  async function toggleJoin() {
+    if (joinLock.current || !joinEditable) return;
+    const next = !joinOpen;
+    joinLock.current = true; setJoinBusy(true);
+    setJoinOpen(next); // 바로 보이고, 실패하면 되돌린다
+    try {
+      const saved = await api.setJoinOpen(ch.id, next);
+      setJoinOpen(saved);
+      toast(saved ? '참가를 다시 열었어요 · 감사 로그 기록' : '참가를 마감했어요 · 새 참가를 받지 않아요 · 감사 로그 기록', saved ? 'lock_open' : 'lock');
+    } catch (e) { setJoinOpen(!next); toast((e as Error).message, 'error'); }
+    joinLock.current = false; setJoinBusy(false);
   }
 
   const lockTxt = locked ? <span className="lock"><Ms name="lock" />🔒 잠금</span> : null;
@@ -218,7 +242,7 @@ export function OP1Settings() {
 
         <div className="stack">
           <div className="card-head"><p className="title"><Ms name="smartphone" cls="sm" />P11 미리보기</p></div>
-          <p className="cap" style={{ marginTop: -10 }}>참가자가 보는 규칙 화면과 같아요 · 390px · Markdown 입력 즉시 갱신 · 대체값 {fmt.int(mP)}은 예시 참가자({SAMPLES[0].label}) 기준이라 사람마다 달라요</p>
+          <p className="cap" style={{ marginTop: -10 }}>P11 요약 미리보기 · 운영자 추가 규칙(Markdown)과 상수를 확인하는 용도예요. 실제 앱 화면의 문장·구성은 조금 달라요 · 입력 즉시 갱신 · 대체값 {fmt.int(mP)}은 예시 참가자({SAMPLES[0].label}) 기준이라 사람마다 달라요</p>
           {rules ? <P11Preview md={md} rules={rules} mP={mP} name={ch.name} operator={ops.operatorName} /> : <Loading />}
         </div>
       </div>
@@ -232,7 +256,13 @@ export function OP1Settings() {
 
       <div className="card" id="inviteCard">
         <div className="card-head"><p className="title"><Ms name="key" cls="sm" />초대코드</p>
-          {draft ? <Chip icon="schedule">모집을 시작하면 활성화돼요</Chip> : cancelled ? <Chip kind="critical" icon="cancel">취소됨 · 비활성</Chip> : <Chip kind="good" icon="group">참가 {joinedLabel(ch)}{ch.capacity == null ? '' : '명'} · 활성</Chip>}</div>
+          {draft ? <Chip icon="schedule">모집을 시작하면 활성화돼요</Chip> : cancelled ? <Chip kind="critical" icon="cancel">취소됨 · 비활성</Chip> : !joinOpen ? <Chip kind="warn" icon="lock">참가 {joinedLabel(ch)}{ch.capacity == null ? '' : '명'} · 참가 마감</Chip> : <Chip kind="good" icon="group">참가 {joinedLabel(ch)}{ch.capacity == null ? '' : '명'} · 활성</Chip>}</div>
+        <div className="kv" id="joinOpenRow">
+          <span className="k" id="joinOpenLbl">참가 받기<span className="sub">{!joinEditable ? '집계 마감 뒤에는 바꿀 수 없어요' : joinOpen ? '켜짐 · 시작 후에도 새 참가를 받아요' : '꺼짐 · 새 참가를 받지 않아요(이미 참가한 사람은 그대로)'}</span></span>
+          <button type="button" role="switch" aria-checked={joinOpen} aria-labelledby="joinOpenLbl" className={`btn sm ${joinOpen ? 'secondary' : 'quiet'}`} disabled={!joinEditable || joinBusy} onClick={toggleJoin}>
+            <Ms name={joinOpen ? 'toggle_on' : 'toggle_off'} />{joinOpen ? '참가 받는 중' : '참가 마감됨'}
+          </button>
+        </div>
         {monthly ? <p className="body">월간 챌린지는 초대코드가 없어요. 참가자는 앱 첫 화면의 이번 달 챌린지에서 바로 참가해요.</p> : (<>
         <div style={{ display: 'flex', gap: 20, alignItems: 'center', flexWrap: 'wrap' }}>
           <div className={`codes ${draft || cancelled ? 'inactive' : ''}`} role="img" aria-label={`초대코드 ${ch.inviteCode}`}>{[...ch.inviteCode].map((c, i) => <span key={i}>{c}</span>)}</div>
@@ -263,7 +293,7 @@ export function OP1Settings() {
             {cancelled ? <span className="cur"><Ms name="cancel" />취소</span> : null}
           </div>
           <p className="cap">
-            {ch.status === 'draft' ? '허용 전환: 초안 → 모집 중. 취소(참가자에게 공지)는 초안·모집 중에만 가능해요.'
+            {ch.status === 'draft' ? '허용 전환: 초안 → 모집 중. 취소는 초안·모집 중에만 가능해요.'
               : ch.status === 'recruiting' ? `모집 중 · 시작일 ${mdDate(ch.startDate)} 00:00에 점검 기간으로 자동 전환되고 프로필·상수가 잠겨요.`
               : cancelled ? '취소된 챌린지는 바꿀 수 없어요.'
               : ch.status === 'closing' ? '집계 마감 · 미결을 모두 판정한 뒤 OP4에서 최종 확정해요.'
@@ -280,12 +310,15 @@ export function OP1Settings() {
       {modal ? (
         <Modal id="mTrans" onClose={() => setModal(null)}
           title={<><Ms name={STATUS[modal].icon} />{modal === 'recruiting' ? '모집을 시작할까요?' : modal === 'cancelled' ? '챌린지를 취소할까요?' : '초안으로 되돌릴까요?'}</>}
-          acts={<><button className="btn quiet" onClick={() => setModal(null)}>돌아가기</button><button className={modal === 'cancelled' ? 'btn critical' : 'btn'} onClick={() => doTransition(modal)}><Ms name={STATUS[modal].icon} />{modal === 'recruiting' ? '모집 시작' : modal === 'cancelled' ? '취소하기' : '초안으로'}</button></>}>
+          acts={<><button className="btn quiet" onClick={() => setModal(null)}>돌아가기</button><button className={modal === 'cancelled' ? 'btn critical' : 'btn'} disabled={transBusy} onClick={() => doTransition(modal)}><Ms name={STATUS[modal].icon} />{modal === 'recruiting' ? '모집 시작' : modal === 'cancelled' ? '취소하기' : '초안으로'}</button></>}>
           {modal === 'recruiting' ? (<>
-            <p className="body">모집을 시작하면 초대코드 <b className="num" style={{ letterSpacing: '.06em' }}>{ch.inviteCode}</b>가 활성화돼요. 기간·정원·상수는 시작일({mdDate(ch.startDate)}) 00:00에 잠겨요.</p>
-            <ul className="cap" style={{ margin: 0, paddingLeft: 18 }}><li>초대 링크 {link}</li><li>참가자 0명이면 초안으로 되돌릴 수 있어요</li><li>감사 로그에 기록돼요</li></ul>
+            <p className="body">{monthly ? '모집을 시작하면 앱에서 바로 참가할 수 있어요.' : ch.inviteCode ? <>모집을 시작하면 초대코드 <b className="num" style={{ letterSpacing: '.06em' }}>{ch.inviteCode}</b>가 활성화돼요.</> : '모집을 시작하면 초대코드가 발급돼요.'} 기간·정원·상수는 시작일({mdDate(ch.startDate)}) 00:00에 잠겨요.</p>
+            <ul className="cap" style={{ margin: 0, paddingLeft: 18 }}>{!monthly && ch.inviteCode ? <li>초대 링크 {link}</li> : null}<li>참가자 0명이면 초안으로 되돌릴 수 있어요</li><li>감사 로그에 기록돼요</li></ul>
           </>) : modal === 'cancelled' ? (
-            <p className="body">취소하면 참가자 {ch.joined}명에게 공지(N-03)가 가고 사진 원본은 바로 파기돼요. 되돌릴 수 없어요.</p>
+            <>
+              <p className="body">취소하면 더는 기록·참가를 받지 않고, 사진 원본은 다음 자동 파기(매일 03:30)에 지워져요. 되돌릴 수 없어요.</p>
+              {ch.joined ? <Banner kind="warn" icon="campaign">참가자 {ch.joined}명에게 알림은 자동으로 가지 않아요. 결과·공지(OP4)에서 공지를 직접 보내 주세요.</Banner> : null}
+            </>
           ) : <p className="body">참가자가 0명일 때만 초안으로 돌아갈 수 있고, 초대코드는 다시 비활성이 돼요.</p>}
         </Modal>
       ) : null}
