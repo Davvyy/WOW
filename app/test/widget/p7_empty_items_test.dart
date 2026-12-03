@@ -62,9 +62,16 @@ void main() {
 
   for (final remote in [true, false]) {
     final mode = remote ? '서버 모드' : '모의 모드';
-    testWidgets('$mode: 업로드 대기 끼니 → 검색 화면, 예시 음식 없음', (t) async {
+    // 서버 모드: 사진이 아직 서버에 없으면 확정하지 않는다(확정하면 직접 입력 끼니 + 나중에 올라간 사진 끼니로 둘이 됨)
+    testWidgets('$mode: 업로드 대기 끼니 → ${remote ? '업로드 대기 안내, 확정 버튼 없음' : '검색 화면'}, 예시 음식 없음', (t) async {
       await _open(t, pending, remote: remote);
-      _expectSearchFallback(t);
+      if (remote) {
+        expect(find.textContaining('사진을 아직 올리지 못했어요'), findsOneWidget);
+        expect(_confirmButton(), findsNothing);
+        expect(find.text('음식 이름 검색 · 최근 음식'), findsNothing);
+      } else {
+        _expectSearchFallback(t);
+      }
     });
 
     testWidgets('$mode: 분석 불가 끼니(검색 표시 없이 연 알림) → 검색 화면', (t) async {

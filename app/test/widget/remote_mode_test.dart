@@ -104,6 +104,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('익명으로 신고'));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('report-target-first')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('신고하기'));
     await tester.pumpAndSettle();
     expect(api.reported, hasLength(1));

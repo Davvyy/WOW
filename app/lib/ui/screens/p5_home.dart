@@ -600,14 +600,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           Expanded(
             child: RefreshIndicator(
               onRefresh: () async {
-                final meals = ref.read(mealsProvider.notifier);
-                await Future.wait([ref.read(activityProvider.notifier).refresh(), meals.retryPendingUploads(force: true)]);
-                await meals.loadToday();
+                // 걸음·오늘 끼니·장부·순위(날짜가 바뀌었으면 세션도) — 포그라운드 복귀와 같은 경로
+                await ref.read(foregroundRefreshProvider).run(forceUploads: true);
                 // 지난 날을 보고 있으면 그 날짜 끼니도 다시 읽는다
                 final d = ref.read(selectedDayProvider);
                 if (remote && d != curChallenge.dayIndex) ref.invalidate(pastMealsProvider(_localDateOf(d)));
-                ref.invalidate(ledgerProvider);
-                ref.invalidate(leaderboardProvider);
               },
               child: SingleChildScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),

@@ -52,6 +52,9 @@ class _MealEditScreenState extends ConsumerState<MealEditScreen> {
   /// `meal=` 키로 열었는데 그 끼니가 목록에 없음 → 홈으로 돌아간다
   late bool _missing;
 
+  /// 사진이 아직 서버에 올라가지 않은 촬영 끼니: 올라가고 분석이 끝날 때까지 확정하지 않는다(확정하면 끼니가 둘 생김)
+  bool _uploadWaiting = false;
+
   /// 연 끼니를 찾아 화면 값을 채웠는지(지난 날은 그 날짜 끼니를 읽은 뒤에 채운다)
   bool _inited = false;
 
@@ -98,7 +101,8 @@ class _MealEditScreenState extends ConsumerState<MealEditScreen> {
     // 지난 날은 분석을 기다리지 않는다: 항목이 없으면 검색으로
     final analyzing = !_missing && !widget.searchOnly && _origin.status == MealStatus.captured && !_origin.noAnalysis && !_origin.pendingUpload;
     _waiting = analyzing && !past;
-    if (widget.searchOnly || _waiting || _missing) {
+    _uploadWaiting = !_missing && !past && !widget.searchOnly && _origin.pendingUpload && _origin.serverId == null && ref.read(apiProvider).isRemote;
+    if (widget.searchOnly || _waiting || _missing || _uploadWaiting) {
       _items = const [];
       _aiTotal = 0;
     } else {
@@ -128,6 +132,16 @@ class _MealEditScreenState extends ConsumerState<MealEditScreen> {
 
   /// 기다리는 동안 끼니가 초안·분석 불가로 바뀌면 화면을 바꾼다
   void _onMealChanged(MealRecord next) {
+    // 사진이 올라가면 분석 대기(또는 분석 없는 끼니면 검색)로 넘어간다
+    if (_uploadWaiting && (!next.pendingUpload || next.serverId != null)) {
+      setState(() {
+        _uploadWaiting = false;
+        _origin = next;
+        _waiting = next.status == MealStatus.captured && !next.noAnalysis;
+        if (!_waiting) _setDraft(next);
+      });
+      return;
+    }
     if (!_waiting) return;
     if (next.status == MealStatus.draft) {
       setState(() {
@@ -439,6 +453,24 @@ class _MealEditScreenState extends ConsumerState<MealEditScreen> {
 
     // 없는 끼니: 첫 프레임 뒤 홈으로 돌아가므로 빈 화면만(확정 버튼 없음)
     if (_missing) return ChScaffold(title: '$label 확인', backFallback: R.home, children: const []);
+
+    if (_uploadWaiting) {
+      return ChScaffold(
+        title: '$label 확인',
+        backFallback: R.home,
+        gap: 10,
+        children: [
+          photo(),
+          InfoBanner(
+            tone: Tone.warn,
+            icon: Icons.cloud_upload_rounded,
+            child: boldThen(context, '사진을 아직 올리지 못했어요.', ' 연결되면 자동으로 올리고, 분석이 끝나면 여기서 확정할 수 있어요.', color: c.warn),
+          ),
+          ChButton('홈에서 기다리기', kind: BtnKind.secondary, onPressed: () => context.go(R.home)),
+          const InlineNote(Icons.info_rounded, '사진은 이 폰에 저장돼 있어요. 앱을 닫아도 다음에 열 때 이어서 올려요.'),
+        ],
+      );
+    }
 
     if (_waiting) {
       return ChScaffold(

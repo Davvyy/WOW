@@ -22,10 +22,10 @@ class ChalloryApp extends ConsumerStatefulWidget {
 }
 
 class _ChalloryAppState extends ConsumerState<ChalloryApp> {
-  // 앱으로 돌아올 때 업로드 대기열을 이어서 보낸다(05 §5 재시도 — 앱 실행·포그라운드 복귀·새로고침)
+  // 앱으로 돌아올 때 걸음·오늘 끼니를 다시 읽고 업로드 대기열을 이어서 보낸다. 날짜가 바뀌었으면 세션도(05 §5)
   late final _lifecycle = AppLifecycleListener(onResume: () {
     if (ref.read(authServiceProvider).isSignedIn || !ref.read(apiProvider).isRemote) {
-      ref.read(mealsProvider.notifier).retryPendingUploads();
+      unawaited(ref.read(foregroundRefreshProvider).run());
     }
   });
 

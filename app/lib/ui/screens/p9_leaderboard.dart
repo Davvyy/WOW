@@ -48,8 +48,9 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
     showToast(context, err ?? '응원했어요(오늘 1회)');
   }
 
-  void _report(LeaderRow target) {
-    showChSheet<void>(context, builder: (_) => _ReportSheet(target: target.name, participantId: target.participantId));
+  /// 신고 시트. [target] 이 있으면(행 길게 누르기) 그 사람, 없으면(메뉴) 시트에서 [candidates] 중 고른다.
+  void _report(LeaderRow? target, {List<LeaderRow> candidates = const []}) {
+    showChSheet<void>(context, builder: (_) => _ReportSheet(target: target, candidates: candidates));
   }
 
   /// 챌린지 나가기: 확인 뒤 서버 호출. 성공하면 선택이 첫 참가로 돌아간다.
@@ -116,8 +117,8 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
     // 검토 중: 서버는 내 장부의 under_review, 모의는 걸음 급증 시나리오
     final reviewMe = remote ? me.underReview : act.stepsTotal > AppConfig.stepsSpikeAbs;
     final third = lb.thirdScore;
-    // 메뉴의 '익명으로 신고' 대상: 이 탭 목록의 첫 다른 참가자(집계 중·순위 대기 제외)
-    final reportTarget = list.where((r) => !r.me && !r.aggregating && !r.pending).firstOrNull;
+    // 메뉴의 '익명으로 신고'는 대상을 미리 고르지 않는다: 시트에서 이 탭 목록의 다른 참가자(집계 중·순위 대기 제외) 중 고른다
+    final reportCandidates = [for (final r in list) if (!r.me && !r.aggregating && !r.pending) r];
     final ledger = watchLedger(ref);
     final weekly = weeklyFrom(ledger ?? const []);
     // 누적이 마지막으로 확정된 날: 서버 확정 스냅샷 날짜, 없으면 내 장부의 마지막 확정일
@@ -382,11 +383,11 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
                       _leave();
                       return;
                     }
-                    if (reportTarget != null) _report(reportTarget);
+                    if (reportCandidates.isNotEmpty) _report(null, candidates: reportCandidates);
                   },
                   itemBuilder: (_) => [
                     // 신고할 다른 참가자가 있을 때만(나 혼자면 메뉴에 없다)
-                    if (today && visible && reportTarget != null) const PopupMenuItem(value: 'report', child: Text('익명으로 신고')),
+                    if (today && visible && reportCandidates.isNotEmpty) const PopupMenuItem(value: 'report', child: Text('익명으로 신고')),
                     const PopupMenuItem(value: 'leave', child: Text('챌린지 나가기')),
                   ],
                 ),
@@ -427,19 +428,54 @@ class _PinnedRow extends SliverPersistentHeaderDelegate {
 }
 
 class _ReportSheet extends ConsumerStatefulWidget {
-  const _ReportSheet({required this.target, this.participantId});
-  final String target;
-  final String? participantId;
+  const _ReportSheet({this.target, this.candidates = const []});
+  final LeaderRow? target;
+  final List<LeaderRow> candidates;
   @override
   ConsumerState<_ReportSheet> createState() => _ReportSheetState();
 }
 
 class _ReportSheetState extends ConsumerState<_ReportSheet> {
+  /// 메뉴에서 연 시트의 대상 고르기 한 줄(닉네임만, 48dp)
+  Widget _targetRow(BuildContext context, LeaderRow r, {required bool first}) {
+    final c = context.c;
+    final on = identical(r, _target);
+    return Semantics(
+      inMutuallyExclusiveGroup: true,
+      checked: on,
+      button: true,
+      label: r.name,
+      excludeSemantics: true,
+      child: InkWell(
+        key: ValueKey(first ? 'report-target-first' : 'report-target-${r.participantId ?? r.name}'),
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => setState(() => _target = r),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 48),
+          margin: const EdgeInsets.only(bottom: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: on ? c.brandSoft : null,
+            border: Border.all(color: on ? c.brand : c.border, width: on ? 2 : 1),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(children: [
+            _Avatar(r.name, size: 28),
+            const SizedBox(width: 8),
+            Expanded(child: Txt(r.name, weight: FontWeight.w600, maxLines: 1)),
+            if (on) Icon(Icons.check_rounded, size: 18, color: c.brand),
+          ]),
+        ),
+      ),
+    );
+  }
+
   bool _sending = false;
   // 같은 시트에서 다시 눌러도 같은 신고(멱등)
   final _key = newUuidV4();
 
   int _reason = 0;
+  late LeaderRow? _target = widget.target;
   static const _reasons = ['사진 재사용', '음식 아님', '걸음 비정상', '기타'];
 
   @override
@@ -449,15 +485,25 @@ class _ReportSheetState extends ConsumerState<_ReportSheet> {
       const Txt.title('익명으로 신고'),
       const Txt.cap('신고자는 표시되지 않아요. 운영자가 확인하고 당사자에게만 결과를 알려요.'),
       Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Txt.cap('대상', weight: FontWeight.w500),
+        Txt.cap(widget.target == null ? '누구를 신고할까요?' : '대상', weight: FontWeight.w500),
         const SizedBox(height: 6),
-        Container(
-          constraints: const BoxConstraints(minHeight: 48),
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(border: Border.all(color: c.borderStrong), borderRadius: BorderRadius.circular(12)),
-          // 신고는 참가자 단위(서버에 날짜·끼니를 보내지 않음) — 닉네임만 보인다
-          child: Row(children: [_Avatar(widget.target, size: 28), const SizedBox(width: 8), Flexible(child: Txt(widget.target, weight: FontWeight.w600, maxLines: 1))]),
-        ),
+        if (widget.target != null)
+          Container(
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(border: Border.all(color: c.borderStrong), borderRadius: BorderRadius.circular(12)),
+            // 신고는 참가자 단위(서버에 날짜·끼니를 보내지 않음) — 닉네임만 보인다
+            child: Row(children: [_Avatar(widget.target!.name, size: 28), const SizedBox(width: 8), Flexible(child: Txt(widget.target!.name, weight: FontWeight.w600, maxLines: 1))]),
+          )
+        else
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 240),
+            child: SingleChildScrollView(
+              child: Column(children: [
+                for (var i = 0; i < widget.candidates.length; i++) _targetRow(context, widget.candidates[i], first: i == 0),
+              ]),
+            ),
+          ),
       ]),
       Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Txt.cap('사유', weight: FontWeight.w500),
@@ -490,13 +536,13 @@ class _ReportSheetState extends ConsumerState<_ReportSheet> {
         Expanded(child: ChButton('취소', kind: BtnKind.quiet, onPressed: () => Navigator.of(context).pop())),
         const SizedBox(width: 8),
         Expanded(
-          child: ChButton('신고하기', onPressed: _sending ? null : () async {
+          child: ChButton('신고하기', onPressed: _sending || _target == null ? null : () async {
             final nav = Navigator.of(context);
             final messenger = ScaffoldMessenger.of(context);
             setState(() => _sending = true);
             try {
               // 서버: 신고자는 운영자 전용 기록에만, 대상에게는 '확인 중' 안내만 간다(05 API #19)
-              await ref.read(apiProvider).report(participantId: widget.participantId, reason: _reasons[_reason], idempotencyKey: _key);
+              await ref.read(apiProvider).report(participantId: _target!.participantId, reason: _reasons[_reason], idempotencyKey: _key);
               nav.pop();
               messenger.showSnackBar(const SnackBar(content: Text('신고했어요. 운영자가 확인해요')));
             } catch (e) {

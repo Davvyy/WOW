@@ -640,6 +640,10 @@ class MealsNotifier extends Notifier<List<MealRecord>> {
   /// 서버가 거절하면 이전 상태로 되돌리고 오류 문구를 돌려준다(성공 시 null).
   Future<String?> confirm(MealSlot slot, List<MealItem> items, double total, {required String? key, double? aiKcal}) async {
     final found = key == null ? null : byKey(key);
+    // 사진이 아직 서버에 없는 촬영 끼니는 확정하지 않는다: 직접 입력 끼니가 따로 생기고 대기열이 성공하면 사진 끼니가 하나 더 생긴다
+    if (found != null && found.pendingUpload && found.serverId == null && ref.read(apiProvider).isRemote) {
+      return uploadPendingText;
+    }
     // 목록에 없는 끼니를 확정하면(사진 없이 기록·검색·직접 입력) 사진 없는 새 기록
     final prev = found ?? MealRecord(slot: slot, localKey: key ?? _newKey(), photoless: true);
     final local = prev.localKey!;
@@ -863,6 +867,9 @@ class MealsNotifier extends Notifier<List<MealRecord>> {
   }
 }
 
+/// 업로드 대기 끼니를 확정하려 할 때의 안내(P7 대기 화면과 같은 말)
+const uploadPendingText = '사진을 아직 올리지 못했어요. 올라가고 분석이 끝나면 확정할 수 있어요';
+
 final mealsProvider = NotifierProvider<MealsNotifier, List<MealRecord>>(MealsNotifier.new);
 
 /// 서버 끼니 → 화면 끼니(촬영 시각 순, 같으면 서버 순서 그대로). 슬롯이 없는 행은 뺀다.
@@ -966,6 +973,38 @@ bool get inCheckPeriod {
 }
 
 final selectedDayProvider = NotifierProvider<DayNotifier, int>(DayNotifier.new);
+
+// ---------- 포그라운드 복귀·새로고침 ----------
+/// 앱으로 돌아올 때(05 §5 "앱 실행·포그라운드 복귀·새로고침 시 3일 재조회") 걸음·오늘 끼니·장부·순위를 다시 읽는다.
+/// KST 날짜가 바뀌었으면 세션(today·dayIndex·주간 건너뜀)도 다시 읽는다 — 그대로 두면 어제 끼니·어제 걸음이 오늘로 보인다.
+class ForegroundRefresher {
+  ForegroundRefresher(this.ref, {String Function()? today}) : _today = today ?? todayKst {
+    _day = _today();
+  }
+
+  final Ref ref;
+  final String Function() _today;
+  late String _day;
+  Future<void>? _running;
+
+  /// 겹쳐 부르면(복귀 직후 당겨서 새로고침 등) 진행 중인 것을 기다린다.
+  Future<void> run({bool forceUploads = false}) => _running ??= _run(forceUploads).whenComplete(() => _running = null);
+
+  Future<void> _run(bool forceUploads) async {
+    final today = _today();
+    if (today != _day) {
+      _day = today;
+      ref.invalidate(sessionsProvider);
+    }
+    final meals = ref.read(mealsProvider.notifier);
+    await Future.wait([ref.read(activityProvider.notifier).refresh(), meals.retryPendingUploads(force: forceUploads)]);
+    await meals.loadToday();
+    ref.invalidate(ledgerProvider);
+    ref.invalidate(leaderboardProvider);
+  }
+}
+
+final foregroundRefreshProvider = Provider<ForegroundRefresher>((ref) => ForegroundRefresher(ref));
 
 // ---------- 응원(하루 1회) ----------
 /// 오늘 응원한 대상(participant_id, 모의 행은 닉네임). 보내는 사람 기준 하루 1회(cheers UNIQUE(from, local_date)).

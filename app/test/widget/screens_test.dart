@@ -214,6 +214,8 @@ void main() {
       await tester.tap(find.text('익명으로 신고'));
       await tester.pumpAndSettle();
       expect(find.text('사진 재사용'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('report-target-first')));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('신고하기'));
       await tester.pump();
       expect(find.text('신고했어요. 운영자가 확인해요'), findsOneWidget);
