@@ -421,3 +421,6 @@ details.priv .rowbtn { color: var(--fg); }
   .grid.form-preview { grid-template-columns: minmax(0, 1fr); }
   .grid.two { grid-template-columns: minmax(0, 1fr); }
 }
+.photo.has-img { background: #111; }
+.photo.has-img::before { display: none; }
+.photo.has-img img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }

@@ -403,6 +403,7 @@ export function createMockApi(initialScenario?: string): ConsoleApi {
       return buildCsv(type, primary.inviteCode, rows);
     },
     photoCount: async () => 1247,
+    photoUrl: async () => null,
     async purgePhotos(): Promise<PurgeResult> {
       if (primary.status !== 'archived') throw new Error('종료(Archived) 뒤에만 파기할 수 있어요');
       primary.photosPurgedAt = nowIso();

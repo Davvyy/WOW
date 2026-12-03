@@ -47,6 +47,8 @@ export interface ConsoleApi {
   sendAnnouncement(challengeId: string, a: Announcement): Promise<{ recipients: number }>;
   exportCsv(challengeId: string, type: CsvType): Promise<CsvFile>;
   photoCount(challengeId: string): Promise<number>;
+  /** 검토용 식사 사진의 짧은 서명 URL(Edge Function photo-url, 열람은 서버가 감사 로그에 남김). 없으면 null. */
+  photoUrl(mealId: string): Promise<string | null>;
   purgePhotos(challengeId: string): Promise<PurgeResult>;
 
   /** 모의 전용: 시나리오 전환. supabase 구현에는 없다. */

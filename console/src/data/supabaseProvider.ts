@@ -243,8 +243,9 @@ export function createSupabaseApi(): ConsoleApi {
         if (error) fail('메모를 저장하지 못했어요', error);
       } else {
         const patch: Row =
-          action === 'exclude' ? { status: 'excluded', rank_eligible: false }
-          : action === 'kick' ? { status: 'kicked', rank_eligible: false, block_rejoin: true }
+          // rank_eligible 은 열 권한이 없고 participants_update_guard 트리거가 status 에서 맞춘다.
+          action === 'exclude' ? { status: 'excluded' }
+          : action === 'kick' ? { status: 'kicked', block_rejoin: true }
           : { block_rejoin: true };
         const { error } = await sb.from('participants').update(patch).eq('id', pid);
         if (error) fail('조치를 저장하지 못했어요', error);
@@ -357,6 +358,11 @@ export function createSupabaseApi(): ConsoleApi {
       return clientCsv(challengeId, type, ch.inviteCode);
     },
     photoCount: (id) => count('photos', (q) => q.eq('challenge_id', id)),
+    async photoUrl(mealId) {
+      const { data, error } = await sb.functions.invoke('photo-url', { body: { meal_id: mealId } });
+      if (error) return null; // 404(파기·없음)와 오류는 화면에서 같은 "볼 수 없어요"로 보인다.
+      return (data as Row | null)?.signed_url ?? null;
+    },
     async purgePhotos(challengeId): Promise<PurgeResult> {
       const { data, error } = await sb.functions.invoke('purge-photos', { body: { challenge_id: challengeId } });
       if (error) fail('사진을 파기하지 못했어요(Edge Function purge-photos)', error);
@@ -388,11 +394,11 @@ export function createSupabaseApi(): ConsoleApi {
           const short = hash ? `${hash.slice(0, 4)} ${hash.slice(4, 8)} … ${hash.slice(-4)}` : '';
           if (r.type === 'dup_photo' && hash) {
             const { data: twin } = await sb.from('photos').select('id').or(`sha256.eq.${hash},sha256_server.eq.${hash}`).neq('id', meal.photo_id).limit(1);
-            const twinMeal = twin?.[0] ? (await sb.from('meals').select('local_date, slot').eq('photo_id', twin[0].id).maybeSingle()).data : null;
+            const twinMeal = twin?.[0] ? (await sb.from('meals').select('id, local_date, slot').eq('photo_id', twin[0].id).maybeSingle()).data : null;
             const lab = (m: Row | null, same: string) => (m ? `${mdDate(m.local_date)} ${SLOT_KO[m.slot as Slot]} · ${same}` : same);
-            ev.photoPair = { hash: short, labelA: lab(twinMeal, '원본'), labelB: lab(meal, '같은 사진') };
+            ev.photoPair = { hash: short, labelA: lab(twinMeal, '원본'), labelB: lab(meal, '같은 사진'), mealIdA: twinMeal?.id ?? null, mealIdB: meal.id ?? null };
           } else if (hash) {
-            ev.photo = { hash: short, label: `${mdDate(meal.local_date)} ${SLOT_KO[meal.slot as Slot]}` };
+            ev.photo = { hash: short, label: `${mdDate(meal.local_date)} ${SLOT_KO[meal.slot as Slot]}`, mealId: meal.id ?? null };
           }
         }
       }

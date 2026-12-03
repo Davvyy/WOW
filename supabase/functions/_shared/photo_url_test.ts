@@ -117,3 +117,39 @@ Deno.test('photo-url: 서명에 실패하면 502', async () => {
   const { deps } = fakeDeps(mine, { signDownload: () => Promise.resolve(null) });
   assertEquals((await photoUrlResponse(post({ meal_id: MEAL }), deps)).status, 502);
 });
+
+// 운영자 열람(06 OP3 "사진은 서명 URL 10분 · 열람은 감사 로그"): 그 챌린지의 운영자는 서명 URL 을 받고, 열람이 감사 로그에 먼저 남는다.
+const OP = '33333333-3333-4333-8333-333333333333';
+const othersWithOp: MealPhotoRow = { ...mine, owner_user_id: OTHER, challenge_id: 'c1', operator_user_id: ME };
+
+Deno.test('photo-url: 그 챌린지 운영자는 남의 끼니 사진도 받고, 서명 전에 열람을 감사 로그에 남긴다', async () => {
+  const { deps, calls } = fakeDeps(othersWithOp, {
+    logOperatorView: (cid, uid, mid) => { calls.push(`audit:${cid}:${uid}:${mid}`); return Promise.resolve(); },
+  });
+  const res = await photoUrlResponse(post({ meal_id: MEAL }), deps);
+  assertEquals(res.status, 200);
+  assertEquals(calls, [`find:${MEAL}`, `audit:c1:${ME}:${MEAL}`, `sign:${PATH}:${PHOTO_URL_TTL_S}`]);
+});
+
+Deno.test('photo-url: 운영자 열람 기록이 실패하면 서명하지 않는다(502)', async () => {
+  const { deps, calls } = fakeDeps(othersWithOp, { logOperatorView: () => Promise.reject(new Error('db down')) });
+  const res = await photoUrlResponse(post({ meal_id: MEAL }), deps);
+  assertEquals(res.status, 502);
+  assertEquals(calls, [`find:${MEAL}`]);
+});
+
+Deno.test('photo-url: 다른 챌린지 운영자는 404', async () => {
+  const { deps, calls } = fakeDeps({ ...othersWithOp, operator_user_id: OP });
+  const res = await photoUrlResponse(post({ meal_id: MEAL }), deps);
+  assertEquals(res.status, 404);
+  assertEquals(calls, [`find:${MEAL}`]);
+});
+
+Deno.test('photo-url: 본인 사진은 감사 로그 없이 받는다', async () => {
+  const { deps, calls } = fakeDeps({ ...mine, challenge_id: 'c1', operator_user_id: ME }, {
+    logOperatorView: () => { calls.push('audit'); return Promise.resolve(); },
+  });
+  const res = await photoUrlResponse(post({ meal_id: MEAL }), deps);
+  assertEquals(res.status, 200);
+  assertEquals(calls.includes('audit'), false);
+});

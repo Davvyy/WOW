@@ -117,8 +117,8 @@ export interface ReviewEvidence {
   stepsBaseline?: number;
   stepsSource?: string;
   sessionNote?: string;
-  photoPair?: { hash: string; labelA: string; labelB: string };
-  photo?: { hash: string; label: string };
+  photoPair?: { hash: string; labelA: string; labelB: string; mealIdA?: string | null; mealIdB?: string | null };
+  photo?: { hash: string; label: string; mealId?: string | null };
   ai?: { title: string; aiKcal: number | null; confirmedKcal: number | null; substituteKcal: number | null };
 }
 

@@ -24,7 +24,33 @@ function StateChip({ r }: { r: ReviewItem }) {
   return <Chip icon="hourglass_top">검토 중 · 소명 대기</Chip>;
 }
 
-function Evidence({ r, now, rules }: { r: ReviewItem; now: string; rules: ChallengeRules | null }) {
+/** 서명 URL 로 실제 사진을 불러온다. 못 받으면(파기·없음·오류) 해시 자리표시와 이유를 보인다. */
+export function MealPhoto({ mealId, hash, label, alt }: { mealId?: string | null; hash: string; label: string; alt: string }) {
+  const { api } = useConsole();
+  const [src, setSrc] = useState<string | null | undefined>(mealId ? undefined : null);
+  useEffect(() => {
+    if (!mealId) { setSrc(null); return; }
+    let on = true;
+    setSrc(undefined);
+    api.photoUrl(mealId).then((u) => { if (on) setSrc(u); }, () => { if (on) setSrc(null); });
+    return () => { on = false; };
+  }, [api, mealId]);
+  if (src) {
+    return (
+      <figure className="photo has-img" style={{ margin: 0 }}>
+        <img src={src} alt={alt} onError={() => setSrc(null)} />
+        <span className="hash">{hash}</span><span className="tag">{label}</span>
+      </figure>
+    );
+  }
+  return (
+    <figure className="photo" style={{ margin: 0 }} role="img" aria-label={`${alt} · ${src === undefined ? '불러오는 중' : '볼 수 없음'}`}>
+      <span className="hash">{hash}</span><span className="tag">{label}{src === null ? ' · 사진을 볼 수 없어요' : ' · 불러오는 중'}</span>
+    </figure>
+  );
+}
+
+export function Evidence({ r, now, rules }: { r: ReviewItem; now: string; rules: ChallengeRules | null }) {
   const ev = r.evidence;
   if (r.type === 'steps_spike' && ev.steps7) {
     const max = Math.max(1, ...ev.steps7.map((d) => d.steps));
@@ -56,10 +82,10 @@ function Evidence({ r, now, rules }: { r: ReviewItem; now: string; rules: Challe
           <div className="card">
             <div className="card-head"><p className="title">사진 중복 쌍</p><Chip kind="critical" icon="fingerprint">SHA-256 일치</Chip></div>
             <div className="photos">
-              <figure className="photo" style={{ margin: 0 }} role="img" aria-label={`식사 사진 ${ev.photoPair.labelA}`}><span className="hash">{ev.photoPair.hash}</span><span className="tag">{ev.photoPair.labelA}</span></figure>
-              <figure className="photo" style={{ margin: 0 }} role="img" aria-label={`식사 사진 ${ev.photoPair.labelB}`}><span className="hash">{ev.photoPair.hash}</span><span className="tag">{ev.photoPair.labelB}</span></figure>
+              <MealPhoto mealId={ev.photoPair.mealIdA} hash={ev.photoPair.hash} label={ev.photoPair.labelA} alt={`식사 사진 ${ev.photoPair.labelA}`} />
+              <MealPhoto mealId={ev.photoPair.mealIdB} hash={ev.photoPair.hash} label={ev.photoPair.labelB} alt={`식사 사진 ${ev.photoPair.labelB}`} />
             </div>
-            <p className="cap">서명 URL 10분 · 열람은 감사 로그에 남아요 · 사진은 본인·운영자만 볼 수 있어요</p>
+            <p className="cap">서명 URL 5분 · 열람은 감사 로그에 남아요 · 사진은 본인·운영자만 볼 수 있어요</p>
           </div>
         ) : null}
         {ev.ai ? <AiVs r={r} /> : null}
@@ -69,19 +95,21 @@ function Evidence({ r, now, rules }: { r: ReviewItem; now: string; rules: Challe
   }
   return (
     <>
-      <div className="card">
-        <div className="card-head"><p className="title">신고 내용</p><Chip icon="visibility_off">신고자는 표시되지 않아요</Chip></div>
-        <div className="quote">{r.reportText ?? '신고 내용이 없어요'}<p className="cap">접수 {r.reportAt ?? '—'} · 유형 기타 · 신고 1건</p></div>
-      </div>
+      {r.type === 'report' ? (
+        <div className="card">
+          <div className="card-head"><p className="title">신고 내용</p><Chip icon="visibility_off">신고자는 표시되지 않아요</Chip></div>
+          <div className="quote">{r.reportText ?? '신고 내용이 없어요'}<p className="cap">접수 {r.reportAt ?? '—'}</p></div>
+        </div>
+      ) : null}
       {ev.photo ? (
         <div className="card"><p className="title">{r.dateLabel} {r.slot ? SLOT_LABEL[r.slot] : ''} 사진</p>
           <div className="photos">
-            <figure className="photo" style={{ margin: 0, background: 'linear-gradient(135deg,#c96f3a,#8a3f1e)' }} role="img" aria-label={`식사 사진 ${r.dateLabel} ${r.slot ? SLOT_LABEL[r.slot] : ''}`}><span className="hash">{ev.photo.hash}</span><span className="tag">{ev.photo.label}</span></figure>
-            <div className="box" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 4 }}><span className="cap">AI 초안</span><span className="num" style={{ fontSize: 18, fontWeight: 700 }}>없음</span><span className="cap">국외 AI 미동의 → 검색으로 확정</span></div>
+            <MealPhoto mealId={ev.photo.mealId} hash={ev.photo.hash} label={ev.photo.label} alt={`식사 사진 ${r.dateLabel} ${r.slot ? SLOT_LABEL[r.slot] : ''}`} />
           </div>
         </div>
       ) : null}
       {ev.ai ? <AiVs r={r} /> : null}
+      <Appeal r={r} now={now} />
     </>
   );
 }
@@ -101,12 +129,13 @@ function AiVs({ r }: { r: ReviewItem }) {
 }
 
 function Appeal({ r, now }: { r: ReviewItem; now: string }) {
+  const objection = r.type === 'objection';
   return (
     <div className="card">
-      <div className="card-head"><p className="title">소명</p>
-        {r.appealText ? <Chip kind="review" icon="mark_chat_read">도착 {r.appealAt}</Chip> : <Chip icon="hourglass_top">소명 대기 · 남은 {Math.max(0, hoursLeft(r.slaDueAt, now))}h</Chip>}</div>
-      {r.appealText ? <div className="quote">{r.appealText}<p className="cap">소명 1회 · 72h · 첨부 1장</p></div>
-        : <div className="quote muted">아직 소명이 없어요. 기간이 지나면 기록으로만 확인해요.</div>}
+      <div className="card-head"><p className="title">{objection ? '이의 내용' : '소명'}</p>
+        {r.appealText ? <Chip kind="review" icon="mark_chat_read">도착 {r.appealAt}</Chip> : <Chip icon="hourglass_top">{objection ? '이의' : '소명'} 대기 · 남은 {Math.max(0, hoursLeft(r.slaDueAt, now))}h</Chip>}</div>
+      {r.appealText ? <div className="quote">{r.appealText}{objection ? null : <p className="cap">소명 1회 · 72h · 첨부 1장</p>}</div>
+        : <div className="quote muted">{objection ? '이의 본문이 없어요.' : '아직 소명이 없어요. 기간이 지나면 기록으로만 확인해요.'}</div>}
     </div>
   );
 }
